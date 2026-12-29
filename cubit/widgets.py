@@ -91,7 +91,7 @@ class Photo(Gtk.Overlay):
         self.badge.set_visible(cubes is not None)
         if cubes is None:
             return
-        self.badge.set_label(" ".join(cubes) if cubes else _("No cube"))
+        self.badge.set_label("\u2002".join(cubes) if cubes else _("No cube"))
         self.badge.set_css_classes(["badge", "found" if cubes else "none"])
         self.set_tooltip_text(self.path.name if cubes else
                               _("No cube was found in this photo. It can only be used for looking, not for measuring."))
@@ -205,6 +205,38 @@ class PhotoGrid(Gtk.LayoutManager):
             child.size_allocate(place, -1)
 
 
+class Hug(Gtk.LayoutManager):
+    """Its one child as wide as it wants to be, at the start or end. An halign would do that too,
+    but then GTK asks for the height at the full width, and wrapped text runs over what is below."""
+
+    def __init__(self, end: bool = False):
+        super().__init__()
+        self.end = end
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, for_size):
+        child = widget.get_first_child()
+        least, natural, _least_base, _base = child.measure(Gtk.Orientation.HORIZONTAL, -1)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return least, natural, -1, -1
+        least, natural, _least_base, _base = child.measure(orientation, min(for_size, natural) if for_size > 0 else natural)
+        return least, natural, -1, -1
+
+    def do_allocate(self, widget, width, height, _baseline):
+        child, place = widget.get_first_child(), Gdk.Rectangle()
+        place.width = min(width, child.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+        place.x, place.height = width - place.width if self.end else 0, height
+        child.size_allocate(place, -1)
+
+
+def hug(child: Gtk.Widget, end: bool = False) -> Gtk.Widget:
+    box = Gtk.Box(layout_manager=Hug(end))
+    box.append(child)
+    return box
+
+
 class Preview(Gtk.Button):
     """A picture among the results, as wide as it needs to be; a click enlarges it."""
 
@@ -230,9 +262,9 @@ class FileCard(Gtk.Box):
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
         text.append(Gtk.Label(label=path.name, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["heading"]))
         size = path.stat().st_size if path.exists() else 0
-        text.append(Gtk.Label(label=f"{kind_of(path)} · {human_size(size)}", xalign=0, css_classes=["caption", "dim-label"]))
+        text.append(Gtk.Label(label=f"{kind_of(path)} · {human_size(size)}", xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption", "dim-label"]))
         self.append(text)
-        for name, tip, action in (("document-open-symbolic", _("Open"), open_file), ("folder-download-symbolic", _("Save a copy"), save_copy)):
+        for name, tip, action in (("adw-external-link-symbolic", _("Open"), open_file), ("document-save-symbolic", _("Save a copy"), save_copy)):
             button = Gtk.Button(icon_name=name, tooltip_text=tip, valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
             button.connect("clicked", lambda b, a=action: a(b, path))
             self.append(button)

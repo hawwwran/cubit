@@ -36,38 +36,52 @@ say({"type": "system", "subtype": "init", "session_id": "fake-session"})
 if "FAIL" in prompt:
     say({"type": "result", "is_error": True, "result": "Not logged in · Please run /login", "duration_ms": 1})
     sys.exit(1)
+if "shelf" in prompt or "polici" in prompt:
+    text("q", """A shelf fits between the rails and the floor. The space between the legs is 1000 × 500 mm.
+
+How high above the floor should it be?
+
+- 150 mm, so that a vacuum cleaner gets under it
+- 350 mm, halfway up""" if ENGLISH else """Police se vejde mezi luby a podlahu. Mezi nohama je místo 1000 × 500 mm.
+
+Jak vysoko nad podlahou má být?
+
+- 150 mm, aby se pod ni dostal vysavač
+- 350 mm, tedy v půli výšky""")
+    say({"type": "result", "is_error": False, "result": "ok", "duration_ms": 1000, "session_id": "fake-session"})
+    sys.exit()
 text("a", "I will look at the photos and find the cube in them." if ENGLISH else "Podívám se na fotky a najdu na nich kostku.")
-tool("Read", file_path="/x/merici-kostka/SKILL.md")
-tool("Bash", command="python kostka.py detect photos/*.jpg")
+tool("Read", file_path="/x/measuring-cube/SKILL.md")
+tool("Bash", command="python cube.py detect photos/*.jpg")
 tool("Read", file_path=os.path.join(os.getcwd(), "photos/t0.jpg"))
-tool("Bash", command="python kostka.py zoom photos/t0.jpg 1210 840 -o work/z1.png")
-tool("Bash", command="python kostka.py solve work/stul.json -o work/out.json")
+tool("Bash", command="python cube.py zoom photos/t0.jpg 1210 840 -o work/z1.png")
+tool("Bash", command="python cube.py solve work/table.json -o work/out.json")
 if "HANG" in prompt:
     time.sleep(60)
 tool("Bash", command="python work/model.py  # solidcraft")
-tool("Bash", command="python render.py results/stul.stl -o results/stul.png --views")
+tool("Bash", command="python render.py results/table.stl -o results/table.png --views")
 source = os.environ.get("FAKE_RESULTS", "")
 for name in sorted(os.listdir(source)) if source else []:
     shutil.copy(os.path.join(source, name), "results")
 if not source:
     open("results/note.txt", "w").write("x")
-text("b", """The model of the table is ready. I measured it from **6 photos**; the cube was visible in all of them.
+text("b", """The table is **1200 × 700 × 740 mm** and its model is ready. I measured it from 10 photos; at least one cube was visible in each.
 
 | Dimension | Measured | Uncertainty |
 |---|---|---|
-| Length of the top | 1,404 mm | ± 5 mm |
-| Width of the top | 795 mm | ± 6 mm |
-| Height | 743 mm | ± 4 mm |
-| Thickness of the top | 28 mm | ± 3 mm |
+| Length of the top | 1199 mm | ± 5 mm |
+| Width of the top | 699 mm | ± 5 mm |
+| Height | 739 mm | ± 4 mm |
+| Thickness of the top | 29 mm | ± 4 mm |
 
-I set the legs at right angles and rounded them to 60 × 60 mm. *The photos do not show the underside*, so the rails there are only an estimate.""" if ENGLISH else """Model stolu je hotový. Měřil jsem z **6 fotek**, kostka byla vidět na všech.
+In the model I rounded the sizes and set the legs at right angles. *The photos do not show the inside of the rails*, so their thickness of 20 mm is an estimate.""" if ENGLISH else """Stůl měří **1200 × 700 × 740 mm** a jeho model je hotový. Měřil jsem z 10 fotek, na každé byla vidět aspoň jedna kostka.
 
 | Rozměr | Naměřeno | Nejistota |
 |---|---|---|
-| Délka desky | 1 404 mm | ± 5 mm |
-| Šířka desky | 795 mm | ± 6 mm |
-| Výška | 743 mm | ± 4 mm |
-| Tloušťka desky | 28 mm | ± 3 mm |
+| Délka desky | 1199 mm | ± 5 mm |
+| Šířka desky | 699 mm | ± 5 mm |
+| Výška | 739 mm | ± 4 mm |
+| Tloušťka desky | 29 mm | ± 4 mm |
 
-V modelu jsem srovnal nohy do pravého úhlu a jejich průřez zaokrouhlil na 60 × 60 mm. *Spodek stolu na fotkách není*, vnitřní luby jsou proto jen odhad.""")
+V modelu jsem rozměry zaokrouhlil a nohy srovnal do pravého úhlu. *Vnitřní strana lubů na fotkách není*, jejich tloušťka 20 mm je proto odhad.""")
 say({"type": "result", "is_error": False, "result": "ok", "duration_ms": 1000, "session_id": "fake-session"})

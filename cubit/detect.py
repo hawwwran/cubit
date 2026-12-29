@@ -19,7 +19,7 @@ _busy = False
 
 def parse(output: str) -> Optional[List[str]]:
     try:
-        return sorted(json.loads(output)[0]["kostky"])
+        return sorted(json.loads(output)[0]["cubes"])
     except (ValueError, LookupError, TypeError):
         return None
 
@@ -57,5 +57,5 @@ def _next() -> None:
         _known[key] = parse("\n".join(lines)) if ok else None
         done(_known[key])
         _next()
-    script = toolbox_dir() / "merici-kostka" / "scripts" / "kostka.py"
+    script = toolbox_dir() / "measuring-cube" / "scripts" / "cube.py"
     run_lines(host_cmd([str(venv_python()), str(script), "detect", key]), lines.append, ended)

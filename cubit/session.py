@@ -1,4 +1,4 @@
-"""One project's conversation: its messages and the Claude Code run that is answering.
+"""One project's conversation: its messages and the run of the agent that is answering.
 
 It lives apart from the window, so work goes on in one project while another is shown."""
 
@@ -7,14 +7,15 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from gi.repository import Gio, GLib, GObject
 
 from . import agent
+from .agents import AGENTS
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
-from .projects import IMAGE_TYPES, Project, new_files
+from .projects import IMAGE_TYPES, Project, new_files, split_question
 
 log = logging.getLogger("cubit")
 
@@ -82,6 +83,9 @@ def _finish_write(pipe, result):
     pipe.close_async(GLib.PRIORITY_DEFAULT, None, None)
 
 
+INTERRUPTED = "Cubit was closed before the work was finished"
+
+
 class Session(GObject.Object):
     __gsignals__ = {
         "message": (GObject.SignalFlags.RUN_FIRST, None, (object,)),  # a new message was added
@@ -89,12 +93,14 @@ class Session(GObject.Object):
         "state": (GObject.SignalFlags.RUN_FIRST, None, ()),           # running or not
     }
 
-    def __init__(self, project: Project, settings: Dict, claude: Callable[[], str]):
+    def __init__(self, project: Project, settings: Dict, program: Callable[[], Tuple[str, str]]):
         super().__init__()
         self.project = project
         self.settings = settings
-        self.claude = claude
+        self.program = program   # agents.program(), asked at every turn
         self.messages = project.messages()
+        if self.messages and self.messages[-1]["role"] == "user":  # the app ended before the answer was written down
+            self.messages.append({"role": "assistant", "blocks": [], "files": [], "error": INTERRUPTED, "seconds": 0, "ts": self.messages[-1]["ts"]})
         self.answer: Optional[Dict] = None   # the message being written
         self.activity = ""
         self.started = 0.0
@@ -108,18 +114,34 @@ class Session(GObject.Object):
 
     def send(self, text: str, photos: List[str]) -> None:
         message = {"role": "user", "text": text, "photos": photos, "ts": time.time()}
-        self.messages.append(message)
-        self.project.append(message)
-        self.emit("message", message)
+        self._start(message, list(self.messages))
+
+    def again(self) -> None:
+        """Another try at the last thing the user asked for, after an answer that failed or was stopped."""
+        asked = next((i for i in reversed(range(len(self.messages))) if self.messages[i]["role"] == "user"), None)
+        if asked is None or self.running:
+            return
+        self._start(self.messages[asked], self.messages[:asked], repeated=True)
+
+    def _start(self, message: Dict, before: List[Dict], repeated: bool = False) -> None:
+        self._agent, self._path = self.program()
+        text, photos, history = message["text"], message["photos"], []
+        if self.project.agent != self._agent:  # it knows nothing of what the other one was told
+            history, self.project.session = before, ""
+        self.project.agent, self.project.waiting = self._agent, False
+        if not repeated:
+            self.messages.append(message)
+            self.project.append(message)
+            self.emit("message", message)
         self.answer = {"role": "assistant", "blocks": [], "files": [], "error": "", "seconds": 0, "ts": time.time()}
         self.messages.append(self.answer)
         self.activity, self.started = "Getting started", time.time()
         self._stopping = self._retried = False
         self._before = self.project.results()
-        self._turn = (text, photos)
+        self._turn, self._told = (text, photos), before
         self.emit("message", self.answer)
         self.emit("state")
-        self._run(agent.prompt(text, photos))
+        self._run(agent.prompt(text, photos, history))
 
     def stop(self) -> None:
         if not self.running or self._stopping:
@@ -133,11 +155,12 @@ class Session(GObject.Object):
             GLib.timeout_add_seconds(5, lambda: (process.force_exit() if self._process is process else None) and False)
 
     def _run(self, prompt: str) -> None:
-        cwd = str(self.project.path)
-        argv = agent.argv(self.claude() or "claude", toolbox_dir(), venv_python(), self.settings["model"], self.project.session)
-        self._parser, self._error = agent.Parser(cwd), ""
-        self._process = run_lines(host_cmd(argv, agent.environment(self.settings["claude_config"]), cwd),
-                                  self._line, self._ended, prompt)
+        cwd, module = str(self.project.path), AGENTS[self._agent]
+        argv = module.argv(self._path, toolbox_dir(), venv_python(), self.settings[f"{self._agent}_model"], self.project.session)
+        argv = ["sh", str(toolbox_dir() / "with-solidcraft.sh"), *argv]
+        env = {**module.environment(self.settings[f"{self._agent}_config"]), **module.run_environment(self.project.path)}
+        self._parser, self._error = module.Parser(cwd), ""
+        self._process = run_lines(host_cmd(argv, env, cwd), self._line, self._ended, prompt)
 
     def _line(self, line: str) -> None:
         for event in self._parser.feed(line):
@@ -151,6 +174,8 @@ class Session(GObject.Object):
                     blocks.append({"t": "text", "text": ""})
                 blocks[-1]["text"] += event[1]
                 self.activity = "Writing"
+            elif kind == "activity":
+                self.activity = event[1]
             elif kind == "tool":
                 self.activity = event[1]
                 blocks.append({"t": "tool", "text": event[2]})
@@ -163,11 +188,11 @@ class Session(GObject.Object):
         if not self.project.path.is_dir():
             self._finish()
             return
-        error = self._error or ("" if ok else stderr.strip() or "Claude Code ended unexpectedly")
+        error = self._error or ("" if ok else stderr.strip() or f"{AGENTS[self._agent].NAME} ended unexpectedly")
         if error and not self._stopping:
-            if self.project.session and agent.lost_session(error + stderr) and not self._retried:
+            if self.project.session and AGENTS[self._agent].lost_session(error + stderr) and not self._retried:
                 self._retried, self.project.session = True, ""
-                self._run(agent.prompt(*self._turn, history=self.messages[:-2]))
+                self._run(agent.prompt(*self._turn, history=self._told))
                 return
             log.warning("agent: %s\n%s", error, stderr)
             self.answer["error"] = error
@@ -201,6 +226,7 @@ class Session(GObject.Object):
         message["blocks"] = [b for b in message["blocks"] if b["text"].strip()]
         message["seconds"] = round(time.time() - self.started)
         self.activity = ""
+        self.project.waiting = bool(split_question(message)[1])
         if self.project.path.is_dir():  # it may have been deleted meanwhile
             self.project.append(message)
         self.emit("progress")

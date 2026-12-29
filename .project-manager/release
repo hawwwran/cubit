@@ -38,7 +38,7 @@ describe() {
      "tag": "v{version}",
      "notes": true,
      "dry_run": true,
-     "notes_context": "Cubit is a GTK desktop app for Linux that turns photos showing a printed measuring cube into real dimensions, 3D models and floor plans, through a chat with Claude Code on the user's computer. The notes are read by its users in GNOME Software and on GitHub."},
+     "notes_context": "Cubit is a GTK desktop app for Linux that turns photos showing a printed measuring cube into real dimensions, 3D models and floor plans, through a chat with Claude Code or Codex on the user's computer. The notes are read by its users in GNOME Software and on GitHub."},
     {"id": "hwnhub", "label": "hwnhub channel",
      "summary": "Builds the Flatpak of an existing tag and publishes it to the hwnhub channel.",
      "kind": "publish",

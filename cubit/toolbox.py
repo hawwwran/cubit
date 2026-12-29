@@ -2,7 +2,8 @@
 
 The app's own files are not visible to the host from a Flatpak, so they are copied to the
 data folder, again whenever they change with an update. setup.sh, one of them, checks the
-machine and installs the Python packages; its output is parsed here."""
+machine and installs the Python packages; skill.sh looks after the copy of the skill that
+the agent uses outside Cubit. Their output is parsed here."""
 
 from __future__ import annotations
 
@@ -31,11 +32,11 @@ def sync(cubes: Dict, source: Optional[Path] = None, target: Optional[Path] = No
     if not stamp.is_file() or stamp.read_text() != digest:
         fresh = target.with_name(target.name + ".new")
         shutil.rmtree(fresh, ignore_errors=True)
-        shutil.copytree(source, fresh, ignore=shutil.ignore_patterns("__pycache__", "rozmery.json"))
+        shutil.copytree(source, fresh, ignore=shutil.ignore_patterns("__pycache__", "sizes.json"))
         (fresh / ".digest").write_text(digest)
         shutil.rmtree(target, ignore_errors=True)
         fresh.rename(target)
-    sizes = target / "merici-kostka" / "scripts" / "rozmery.json"
+    sizes = target / "measuring-cube" / "scripts" / "sizes.json"
     if cubes:
         sizes.write_text(json.dumps(cubes))
     else:
@@ -45,8 +46,9 @@ def sync(cubes: Dict, source: Optional[Path] = None, target: Optional[Path] = No
 
 @dataclass
 class Status:
-    """What setup.sh said: a line per check, and where Claude Code is."""
-    claude: str = ""
+    """What setup.sh said: a line per check, which agent it looked at and where that is."""
+    agent: str = ""
+    path: str = ""
     checks: Dict[str, bool] = field(default_factory=dict)
     details: Dict[str, str] = field(default_factory=dict)
     log: List[str] = field(default_factory=list)
@@ -62,8 +64,10 @@ class Status:
             name, _, detail = rest.partition(" ")
             self.checks[name] = word == "::ok"
             self.details[name] = detail
-            if name == "claude" and word == "::ok":
-                self.claude = detail
+            if name == "agent" and word == "::ok":
+                self.path = detail
+        elif word == "::agent":
+            self.agent = rest
         elif word == "::step":
             return rest
         else:
@@ -71,5 +75,23 @@ class Status:
         return None
 
 
-def setup_argv(action: str, claude: str = "") -> List[str]:
-    return ["sh", str(toolbox_dir() / "setup.sh"), action, str(data_dir()), claude]
+@dataclass
+class SkillStatus:
+    """What skill.sh said about the agent's own copy of the skill."""
+    state: str = ""       # current, outdated, missing; "" when the check itself failed
+    account: bool = False  # the Claude account brings a different copy
+
+    def feed(self, line: str) -> None:
+        word, _, rest = line.strip().partition(" ")
+        if word == "::skill":
+            self.state = rest
+        elif word == "::account":
+            self.account = True
+
+
+def skill_argv(action: str, agent: str) -> List[str]:
+    return ["sh", str(toolbox_dir() / "skill.sh"), action, agent]
+
+
+def setup_argv(action: str, settings: Dict) -> List[str]:
+    return ["sh", str(toolbox_dir() / "setup.sh"), action, str(data_dir()), settings["agent"], settings["claude_path"], settings["codex_path"]]

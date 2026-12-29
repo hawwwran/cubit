@@ -1,7 +1,9 @@
-"""The conversation of one project."""
+"""The conversation of one project, as in a messenger: the user's bubbles on the right, the
+agent's on the left, the days between them."""
 
 from __future__ import annotations
 
+import datetime
 import time
 from pathlib import Path
 from typing import Callable, Dict, Optional
@@ -10,9 +12,9 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from . import agent, detect
 from .i18n import _, steps
-from .projects import IMAGE_TYPES
-from .session import Session
-from .widgets import FileCard, Photo, PhotoGrid, Preview, RichText
+from .projects import IMAGE_TYPES, split_answers, split_question
+from .session import INTERRUPTED, Session
+from .widgets import FileCard, Photo, PhotoGrid, Preview, RichText, hug
 
 IDEAS = (
     ("cubit-model-symbolic", "3D model of an object", "Make a 3D model of the object in the photos, with its real dimensions."),
@@ -26,9 +28,21 @@ def duration(seconds: float) -> str:
     return f"{minutes} min {rest:02d} s" if minutes else f"{rest} s"
 
 
+def day(stamp: float) -> str:
+    date = datetime.date.fromtimestamp(stamp)
+    days = (datetime.date.today() - date).days
+    if days in (0, 1):
+        return _("Yesterday") if days else _("Today")
+    return f"{date.day}. {date.month}. {date.year}" if _("DATE") == "cs" else date.strftime("%-d %b %Y")
+
+
+def clock(stamp: float) -> str:
+    return time.strftime("%H:%M", time.localtime(stamp))
+
+
 class UserMessage(Gtk.Box):
     def __init__(self, message: Dict, folder: Path):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.END, margin_start=24)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=56)
         photos = message.get("photos") or []
         if photos:
             grid = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
@@ -39,25 +53,35 @@ class UserMessage(Gtk.Box):
             self.append(grid)
         if message.get("text"):
             label = Gtk.Label(label=message["text"], wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, selectable=True,
-                              focusable=False, css_classes=["bubble"], halign=Gtk.Align.END)
-            self.append(label)
+                              focusable=False, css_classes=["bubble", "mine"])
+            self.append(hug(label, end=True))
+        self.append(Gtk.Label(label=clock(message.get("ts", 0)), xalign=1, css_classes=["stamp"]))
 
 
 class Answer(Gtk.Box):
-    """What Claude says and makes. Steps between two texts fold into one line."""
+    """What the agent says and makes: a bubble for each text, the steps between two of them in
+    one line, the files, and a closing question in a bubble of its own."""
 
-    def __init__(self, message: Dict, folder: Path, on_setup: Callable):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14, css_classes=["answer"], margin_end=24)
-        self.message, self.folder, self.on_setup = message, folder, on_setup
-        self.parts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.append(self.parts)
+    def __init__(self, message: Dict, folder: Path, chat: ChatView):
+        super().__init__(spacing=10, css_classes=["answer"], margin_end=40)
+        self.message, self.folder, self.chat = message, folder, chat
+        self.asked = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.again: Optional[Gtk.Widget] = None
+        self.append(Gtk.Image(icon_name="com.hawwwran.cubit", pixel_size=32, valign=Gtk.Align.START))
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        self.append(self.body)
+        self.parts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.body.append(self.parts)
         self._shown: list = []
-        self.status = Gtk.Box(spacing=10, css_classes=["activity"], visible=False)
-        self.spinner = Gtk.Spinner()
-        self.status.append(self.spinner)
-        self.status_label = Gtk.Label(xalign=0)
+        self.question = ""
+        self.status = Gtk.Box(spacing=10, visible=False)
+        dots = Gtk.Box(spacing=4, css_classes=["bubble", "theirs", "typing"])
+        for _n in range(3):
+            dots.append(Gtk.Box(css_classes=["dot"], valign=Gtk.Align.CENTER))
+        self.status.append(dots)
+        self.status_label = Gtk.Label(xalign=0, css_classes=["stamp"])
         self.status.append(self.status_label)
-        self.append(self.status)
+        self.body.append(self.status)
 
     def _groups(self) -> list:
         groups: list = []
@@ -69,7 +93,17 @@ class Answer(Gtk.Box):
                 groups[-1][1].append(block["text"])
             else:
                 groups.append(["steps", [block["text"]]])
+        if self.question:
+            last = next(g for g in reversed(groups) if g[0] == "text")
+            last[1] = split_question(self.message)[0]
+            groups = [g for g in groups if g[1]]
         return groups
+
+    @staticmethod
+    def _bubble(text: str, *classes: str) -> Gtk.Widget:
+        bubble = RichText(text)
+        bubble.set_css_classes(["bubble", "theirs", *classes])
+        return hug(bubble)
 
     def refresh(self) -> None:
         groups = self._groups()
@@ -77,9 +111,11 @@ class Answer(Gtk.Box):
         for i, (kind, content) in enumerate(groups):
             if i < len(self._shown) and self._shown[i][0] == kind:
                 if self._shown[i][1] != content:
-                    children[i].set_text(content) if kind == "text" else self._fill(children[i], content)
+                    children[i].get_first_child().set_text(content) if kind == "text" else self._fill(children[i], content)
             else:
-                self.parts.append(RichText(content) if kind == "text" else self._fill(Gtk.Expander(css_classes=["steps"]), content))
+                self.parts.append(self._bubble(content) if kind == "text" else self._fill(Gtk.Expander(css_classes=["steps"]), content))
+        for child in children[len(groups):]:
+            self.parts.remove(child)
         self._shown = [[k, list(c) if isinstance(c, list) else c] for k, c in groups]
 
     @staticmethod
@@ -95,12 +131,11 @@ class Answer(Gtk.Box):
 
     def working(self, activity: str, since: float) -> None:
         self.status.set_visible(True)
-        self.spinner.start()
         self.status_label.set_label(f"{_(activity)}…  {duration(time.time() - since)}")
 
     def finish(self) -> None:
+        self.question = split_question(self.message)[1]
         self.refresh()
-        self.spinner.stop()
         self.status.set_visible(False)
         pictures = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         cards = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10, max_children_per_line=2,
@@ -118,14 +153,46 @@ class Answer(Gtk.Box):
                 card.get_parent().set_focusable(False)
         for box in (pictures, cards):
             if box.get_first_child():
-                self.append(box)
+                self.body.append(box)
+        if self.question:
+            self.asked.append(self._bubble(self.question, "question"))
+            self.body.append(self.asked)
+        seconds = self.message.get("seconds") or 0
+        stamp = [clock(self.message.get("ts", 0) + seconds)]
         if self.message.get("stopped"):
-            self.append(Gtk.Label(label=_("Stopped"), xalign=0, css_classes=["dim-label", "caption"]))
+            stamp.append(_("Stopped"))
         elif self.message.get("error"):
-            self.append(self._problem(self.message["error"]))
-        elif self.message.get("seconds"):
-            self.append(Gtk.Label(label=_("Done in {time}").format(time=duration(self.message["seconds"])), xalign=0,
-                                  css_classes=["dim-label", "caption"]))
+            self.body.append(self._problem(self.message["error"]))
+        elif seconds and not self.question:
+            stamp.append(_("Done in {time}").format(time=duration(seconds)))
+        self.body.append(Gtk.Label(label=" · ".join(stamp), xalign=0, css_classes=["stamp"]))
+
+    def offer(self) -> None:
+        """What can be clicked under the last answer: the answers to its question, or another try."""
+        question, answers = split_answers(self.question)
+        if answers:
+            self._ask(question)
+            for answer in answers:
+                button = Gtk.Button(child=Gtk.Label(label=answer, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0),
+                                    halign=Gtk.Align.START, css_classes=["choice"])
+                button.connect("clicked", lambda _b, a=answer: self.chat.on_words(a))
+                self.asked.append(button)
+        if self.message.get("error") or self.message.get("stopped"):
+            self.again = Gtk.Button(label=_("Try again"), halign=Gtk.Align.START, margin_top=2)
+            self.again.connect("clicked", lambda *_a: self.chat.session.again())
+            self.body.append(self.again)
+
+    def withdraw(self) -> None:
+        if self.question:
+            self._ask(self.question)
+        if self.again:
+            self.body.remove(self.again)
+            self.again = None
+
+    def _ask(self, question: str) -> None:
+        for child in list(self.asked):
+            self.asked.remove(child)
+        self.asked.append(self._bubble(question, "question"))
 
     def _problem(self, error: str) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card"])
@@ -133,39 +200,43 @@ class Answer(Gtk.Box):
         inner.append(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"], valign=Gtk.Align.START))
         known = agent.explain(error)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-        text.append(Gtk.Label(label=_(known) if known else _("Claude could not finish"), xalign=0, wrap=True, css_classes=["heading"]))
-        text.append(Gtk.Label(label=error[:600], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, focusable=False,
+        text.append(Gtk.Label(label=_(known) if known else _("The work was not finished"), xalign=0, wrap=True, css_classes=["heading"]))
+        detail = _(error) if error == INTERRUPTED else error[:600]
+        text.append(Gtk.Label(label=detail, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, focusable=False,
                               css_classes=["caption", "dim-label"]))
         inner.append(text)
         if "Setup" in known:
             button = Gtk.Button(label=_("Setup"), valign=Gtk.Align.CENTER)
-            button.connect("clicked", lambda *_a: self.on_setup())
+            button.connect("clicked", lambda *_a: self.chat.on_setup())
             inner.append(button)
         box.append(inner)
         return box
 
 
 class ChatView(Gtk.Stack):
-    def __init__(self, on_idea: Callable[[str], None], on_setup: Callable):
+    def __init__(self, on_words: Callable[[str], None], on_setup: Callable):
+        """`on_words` puts words the user picked in the chat into the message being written."""
         super().__init__(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE)
-        self.on_setup = on_setup
+        self.on_words, self.on_setup = on_words, on_setup
         self.session: Optional[Session] = None
         self._handlers: list = []
         self._live: Optional[Answer] = None
+        self._last: Optional[Answer] = None
         self._timer = 0
         self._pending = 0
+        self._day = ""
 
-        self.column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=26, css_classes=["chat"])
+        self.column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, css_classes=["chat"])
         self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
                                          child=Adw.Clamp(child=self.column, maximum_size=780, tightening_threshold=620))
         self._stick, self._value = True, 0.0
         adjustment = self.scroll.get_vadjustment()
         adjustment.connect("changed", self._grown)
         adjustment.connect("value-changed", self._scrolled)
-        self.add_named(self._welcome(on_idea), "empty")
+        self.add_named(self._welcome(), "empty")
         self.add_named(self.scroll, "chat")
 
-    def _welcome(self, on_idea) -> Gtk.Widget:
+    def _welcome(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER, margin_start=18, margin_end=18,
                       margin_top=18, margin_bottom=18)
         box.append(Gtk.Image(icon_name="com.hawwwran.cubit", pixel_size=104))
@@ -180,7 +251,7 @@ class ChatView(Gtk.Stack):
             inner.append(Gtk.Image(icon_name=icon, pixel_size=22, halign=Gtk.Align.START, css_classes=["accent"]))
             inner.append(Gtk.Label(label=_(title), xalign=0, css_classes=["heading"], wrap=True))
             button = Gtk.Button(child=inner, css_classes=["card", "idea"])
-            button.connect("clicked", lambda _b, t=text: on_idea(_(t)))
+            button.connect("clicked", lambda _b, t=text: self.on_words(_(t)))
             ideas.append(button)
             button.get_parent().set_focusable(False)
         box.append(ideas)
@@ -192,32 +263,42 @@ class ChatView(Gtk.Stack):
             "In a room, put three cubes on the floor in a triangle.",
             "Use the original files; messengers shrink photos.")), xalign=0, wrap=True, margin_top=8))
         box.append(tip)
-        return Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=Adw.Clamp(child=box, maximum_size=680))
+        cubes = Gtk.LinkButton(uri=_("https://github.com/hawwwran/cubit/blob/main/cube/README.md"), label=_("No cube yet? Print one"), halign=Gtk.Align.CENTER)
+        cubes.add_css_class("caption")
+        box.append(cubes)
+        return Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=Adw.Clamp(child=box, maximum_size=760))
 
     def show_session(self, session: Optional[Session]) -> None:
         for handler in self._handlers:
             self.session.disconnect(handler)
         self._handlers = []
         self._stop_timer()
-        self._live = None
+        self._live = self._last = None
         self.session = session
         for child in list(self.column):
             self.column.remove(child)
+        self._day = ""
         if not session:
             return
         self.hero.set_label(session.project.name)
         for message in session.messages:
             self._add(message)
+        if self._last and not session.running:
+            self._last.offer()
         self._stick = True
         self.set_visible_child_name("chat" if session.messages else "empty")
         self._handlers = [session.connect("message", self._added), session.connect("progress", self._progress), session.connect("state", self._state)]
 
     def _add(self, message: Dict) -> None:
         folder = self.session.project.path
+        name = day(message.get("ts", 0))
+        if name != self._day:
+            self._day = name
+            self.column.append(Gtk.Label(label=name, halign=Gtk.Align.CENTER, css_classes=["day"]))
         if message["role"] == "user":
             self.column.append(UserMessage(message, folder))
             return
-        answer = Answer(message, folder, self.on_setup)
+        answer = self._last = Answer(message, folder, self)
         self.column.append(answer)
         if message is self.session.answer:
             self._live = answer
@@ -229,6 +310,8 @@ class ChatView(Gtk.Stack):
 
     def _added(self, _session, message) -> None:
         self._stick = True
+        if self._last:
+            self._last.withdraw()
         self.set_visible_child_name("chat")
         self._add(message)
 
@@ -258,6 +341,7 @@ class ChatView(Gtk.Stack):
         if not session.running and self._live:
             self._stop_timer()
             self._live.finish()
+            self._live.offer()
             self._live = None
 
     def _grown(self, _adjustment) -> None:

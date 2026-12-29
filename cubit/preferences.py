@@ -4,33 +4,45 @@ from typing import Callable
 
 from gi.repository import Adw, Gtk
 
-from .agent import MODELS
+from .agents import AGENTS, environment
+from .claude import MODELS
+from .host import host_cmd
 from .i18n import _
+from .session import run_lines
 from .settings import CUBES
+from .toolbox import SkillStatus, skill_argv
+
+# state: (subtitle, icon, its colour, button)
+SKILL_STATES = {
+    "current": ("Installed and up to date", "object-select-symbolic", "success", ""),
+    "outdated": ("Installed, but not the version that belongs to this Cubit", "dialog-warning-symbolic", "warning", "Update"),
+    "missing": ("Not installed", "dialog-information-symbolic", "dim-label", "Install"),
+    "": ("Could not be checked", "dialog-warning-symbolic", "warning", ""),
+}
 
 
 class Preferences(Adw.PreferencesDialog):
-    """Changes apply as they are made; on_change() saves them."""
+    """Changes apply as they are made; on_change() saves them. `agent` is the one in use now."""
 
-    def __init__(self, settings: dict, on_change: Callable[[], None]):
+    def __init__(self, settings: dict, agent: str, on_change: Callable[[], None]):
         super().__init__(title=_("Preferences"))
-        self.settings, self.on_change = settings, on_change
+        self.settings, self.agent, self.on_change = settings, agent, on_change
 
-        page = Adw.PreferencesPage(title="Claude", icon_name="user-available-symbolic")
-        group = Adw.PreferencesGroup(title="Claude Code")
-        model = Adw.ComboRow(title=_("Model"), subtitle=_("Default is the one set in Claude Code"),
-                             model=Gtk.StringList.new([_(label) for _id, label in MODELS]))
-        ids = [m for m, _label in MODELS]
-        model.set_selected(ids.index(settings["model"]) if settings["model"] in ids else 0)
-        model.connect("notify::selected", lambda row, _p: self._set("model", ids[row.get_selected()]))
-        group.add(model)
-        for key, title, in (("claude_config", _("Profile folder, such as ~/.claude-personal")), ("claude_path", _("Path to the claude command"))):
-            row = Adw.EntryRow(title=title, text=settings[key], show_apply_button=True)
-            row.connect("apply", lambda r, k=key: self._set(k, r.get_text().strip()))
-            group.add(row)
-        group.set_description(_("Leave the two paths empty to use your usual profile and installation."))
+        page = Adw.PreferencesPage(title=_("Agent"), icon_name="user-available-symbolic")
+        group = Adw.PreferencesGroup()
+        ids = list(AGENTS)
+        choice = Adw.ComboRow(title=_("Agent"), subtitle=_("Does the work in all projects, under the same limits"),
+                              model=Gtk.StringList.new([module.NAME for module in AGENTS.values()]))
+        choice.set_selected(ids.index(agent))
+        choice.connect("notify::selected", lambda row, _p: self._choose(ids[row.get_selected()]))
+        group.add(choice)
         page.add(group)
+        self.groups = {"claude": self._claude_group(), "codex": self._codex_group()}
+        for group in self.groups.values():
+            page.add(group)
+        page.add(self._skill_group())
         self.add(page)
+        self._show_agent()
 
         page = Adw.PreferencesPage(title=_("Cubes"), icon_name="cubit-model-symbolic")
         page.add(Adw.PreferencesGroup(description=_(
@@ -50,6 +62,93 @@ class Preferences(Adw.PreferencesDialog):
     def _set(self, key: str, value) -> None:
         self.settings[key] = value
         self.on_change()
+        if key == f"{self.agent}_config":
+            self._skill("check")
+
+    # --- the agents
+    def _claude_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Claude Code")
+        model = Adw.ComboRow(title=_("Model"), subtitle=_("Default is the one set in Claude Code"),
+                             model=Gtk.StringList.new([_(label) for _id, label in MODELS]))
+        ids = [m for m, _label in MODELS]
+        model.set_selected(ids.index(self.settings["claude_model"]) if self.settings["claude_model"] in ids else 0)
+        model.connect("notify::selected", lambda row, _p: self._set("claude_model", ids[row.get_selected()]))
+        group.add(model)
+        self._entries(group, (("claude_config", _("Profile folder, such as ~/.claude-personal")), ("claude_path", _("Path to the claude command"))))
+        group.set_description(_("Leave the two paths empty to use your usual profile and installation."))
+        return group
+
+    def _codex_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title="Codex", description=_("Leave a field empty for the usual model, profile and installation."))
+        self._entries(group, (("codex_model", _("Model")), ("codex_config", _("Profile folder, such as ~/.codex-personal")),
+                              ("codex_path", _("Path to the codex command"))))
+        return group
+
+    def _entries(self, group: Adw.PreferencesGroup, rows) -> None:
+        for key, title in rows:
+            row = Adw.EntryRow(title=title, text=self.settings[key], show_apply_button=True)
+            row.connect("apply", lambda r, k=key: self._set(k, r.get_text().strip()))
+            group.add(row)
+
+    def _choose(self, agent: str) -> None:
+        self.agent = agent
+        self._set("agent", agent)
+        self._show_agent()
+
+    def _show_agent(self) -> None:
+        for name, group in self.groups.items():
+            group.set_visible(name == self.agent)
+        name = AGENTS[self.agent].NAME
+        self.skill_group.set_description(
+            _("Cubit always uses its own copy. Install the skill to let {agent} measure from photos outside Cubit too.").format(agent=name))
+        self.skill_row.set_title(_("Skill in {agent}").format(agent=name))
+        self._skill("check")
+
+    # --- the skill in the agent
+    def _skill_group(self) -> Adw.PreferencesGroup:
+        self.skill_group = group = Adw.PreferencesGroup(title=_("Measuring skill"))
+        self.skill_row = Adw.ActionRow()
+        self.skill_icon = Gtk.Stack()
+        self.skill_icon.add_named(Gtk.Spinner(spinning=True), "wait")
+        self.skill_image = Gtk.Image()
+        self.skill_icon.add_named(self.skill_image, "state")
+        self.skill_row.add_prefix(self.skill_icon)
+        self.skill_button = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.skill_button.connect("clicked", lambda *_a: self._skill("install"))
+        self.skill_row.add_suffix(self.skill_button)
+        group.add(self.skill_row)
+        self.account_row = Adw.ActionRow(title=_("Another version in your Claude account"), visible=False, subtitle=_(
+            "Claude Code gets it from your account and could use it instead. Remove it among the skills in Claude's settings."))
+        self.account_row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"]))
+        group.add(self.account_row)
+        self._skill_run = 0
+        return group
+
+    def _skill(self, action: str) -> None:
+        self._skill_run += 1
+        run, status = self._skill_run, SkillStatus()
+        self.skill_icon.set_visible_child_name("wait")
+        self.skill_button.set_visible(False)
+
+        def ended(ok, stderr):
+            if run != self._skill_run:  # the agent or profile was changed meanwhile
+                return
+            self._show_skill(status)
+            if not ok:
+                self.skill_row.set_subtitle(_("Failed: {error}").format(error=(stderr.strip().splitlines() or ["?"])[-1][:200]))
+                self.skill_button.set_label(_("Try again"))
+                self.skill_button.set_visible(action == "install")
+        run_lines(host_cmd(skill_argv(action, self.agent), environment(self.settings)), status.feed, ended)
+
+    def _show_skill(self, status: SkillStatus) -> None:
+        subtitle, icon, colour, button = SKILL_STATES.get(status.state, SKILL_STATES[""])
+        self.skill_row.set_subtitle(_(subtitle))
+        self.skill_image.set_from_icon_name(icon)
+        self.skill_image.set_css_classes([colour])
+        self.skill_icon.set_visible_child_name("state")
+        self.skill_button.set_label(_(button) if button else "")
+        self.skill_button.set_visible(bool(button))
+        self.account_row.set_visible(status.account)
 
     def _size(self, row, _param, cube: str, key: str) -> None:
         sizes = self.settings["cubes"].setdefault(cube, {"edge": 100.0, "marker": 75.0})

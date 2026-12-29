@@ -1,4 +1,6 @@
-# Exact versions, the ones Cubit was tested with.
+# Everything that gets installed, in exact versions: setup.sh lets pip add nothing else.
+# Each was at least 5 days old on 2026-12-29. solidcraft is only the Python side: the program
+# is the one installed on the computer, in any version (with-solidcraft.sh).
 numpy==2.5.3
 scipy==1.18.1
 opencv-contrib-python-headless==5.1.0.95
@@ -10,4 +12,15 @@ trimesh==5.2.6
 networkx==3.7
 lxml==6.1.3
 manifold3d==4.0.0
-solidcraft==0.77.0
+solidcraft==0.71.0
+
+# needed by the ones above
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+packaging==26.4
+pyparsing==3.3.4
+python-dateutil==4.0.0
+typing-extensions==4.16.0
+tzdata==2026.6

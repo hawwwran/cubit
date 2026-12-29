@@ -3,10 +3,11 @@ part that needs no password."""
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 
 from gi.repository import Adw, Gdk, Gtk, Pango
 
+from . import agents
 from .host import host_cmd
 from .i18n import _
 from .session import run_lines
@@ -24,25 +25,37 @@ EOF
 sudo systemctl reload apparmor"""
 
 ROWS = (
-    ("claude", "Claude Code", "The agent that does the work"),
-    ("login", "Signed in to Claude", "With your own account"),
-    ("sandbox", "Protective sandbox", "Keeps Claude inside the project's folder"),
+    ("agent", "Agent", "Does the work"),
+    ("login", "Signed in", "With your own account"),
+    ("sandbox", "Protective sandbox", "Keeps the agent inside the project's folder"),
     ("python", "Measuring tools", "Reads the cubes, builds models and plans"),
 )
 
 
-def check(claude: str, env: dict, done: Callable[[Status], None]) -> None:
+# Turns off the AppArmor profile that lets bwrap make a sandbox but nothing inside it make another
+NESTED = """for f in $(grep -lsE -d skip '^profile unpriv_bwrap ' /etc/apparmor.d/*); do
+  sudo ln -sf "$f" /etc/apparmor.d/disable/ && sudo apparmor_parser -R "$f"
+done"""
+
+# How to get and sign in to each agent, and what its sandbox needs
+COMMANDS = {
+    "claude": {"agent": "curl -fsSL https://claude.ai/install.sh | bash", "login": "auth login", "sandbox": "sudo apt install bubblewrap socat"},
+    "codex": {"agent": "npm install -g @openai/codex", "login": "login", "sandbox": "sudo apt install bubblewrap"},
+}
+
+
+def check(settings: Dict, done: Callable[[Status], None]) -> None:
     status = Status()
-    run_lines(host_cmd(setup_argv("check", claude), env), status.feed, lambda _ok, _err: done(status))
+    run_lines(host_cmd(setup_argv("check", settings), agents.environment(settings)), status.feed, lambda _ok, _err: done(status))
 
 
 class SetupDialog(Adw.Dialog):
-    def __init__(self, status: Optional[Status], settings: dict, env: dict, on_status: Callable[[Status], None]):
+    def __init__(self, status: Optional[Status], settings: dict, on_status: Callable[[Status], None]):
         super().__init__(title=_("Setup"), content_width=560, content_height=560)
-        self.settings, self.env, self.on_status = settings, env, on_status
+        self.settings, self.on_status = settings, on_status
         self.installing = False
         page = Adw.PreferencesPage()
-        self.group = Adw.PreferencesGroup(description=_("Cubit works with Claude Code on this computer. This is what it needs."))
+        self.group = Adw.PreferencesGroup(description=_("Cubit works with Claude Code or Codex on this computer; choose in Preferences. This is what it needs."))
         page.add(self.group)
         self.rows = {}
         for key, title, subtitle in ROWS:
@@ -84,7 +97,7 @@ class SetupDialog(Adw.Dialog):
         for _row, state, button, _sub in self.rows.values():
             state.set_visible_child_name("wait")
             button.set_visible(False)
-        check(self.settings["claude_path"], self.env, self._checked)
+        check(self.settings, self._checked)
 
     def _checked(self, status: Status) -> None:
         self.on_status(status)
@@ -93,9 +106,11 @@ class SetupDialog(Adw.Dialog):
     def show_status(self, status: Status) -> None:
         self.status = status
         self.help.set_visible(False)
+        self.agent = agents.current(self.settings, status)
+        self.rows["agent"][0].set_title(agents.AGENTS[self.agent].NAME)
         for key, (row, state, button, subtitle) in self.rows.items():
             ok = status.checks.get(key, False)
-            waits = key == "login" and not status.checks.get("claude")
+            waits = key == "login" and not status.checks.get("agent")
             state.set_visible_child_name("ok" if ok else "fail")
             row.set_subtitle(_(subtitle))
             button.set_visible(not ok and not waits)
@@ -106,11 +121,12 @@ class SetupDialog(Adw.Dialog):
         if key == "python":
             self.install()
             return
-        self._show_command({
-            "claude": "curl -fsSL https://claude.ai/install.sh | bash",
-            "login": f"{self.status.claude or 'claude'} auth login",
-            "sandbox": "sudo apt install bubblewrap socat" if self.status.details.get("sandbox") == "missing" else APPARMOR,
-        }[key])
+        command = COMMANDS[self.agent][key]
+        if key == "login":
+            command = f"{self.status.path or self.agent} {command}"
+        elif key == "sandbox":
+            command = {"blocked": APPARMOR, "nested": NESTED}.get(self.status.details.get("sandbox"), command)
+        self._show_command(command)
 
     def _show_command(self, command: str) -> None:
         self.command.set_label(command)
@@ -132,7 +148,7 @@ class SetupDialog(Adw.Dialog):
         def ended(_ok, stderr):
             self.again.set_sensitive(True)
             self.set_can_close(True)
-            if "claude" in status.checks:  # it got to the closing check
+            if "agent" in status.checks:  # it got to the closing check
                 self._checked(status)
                 return
             state.set_visible_child_name("fail")
@@ -143,4 +159,4 @@ class SetupDialog(Adw.Dialog):
             else:
                 tail = [t for t in (stderr or "\n".join(status.log)).splitlines() if t.strip()]
                 row.set_subtitle(_("Installation failed. Check the internet connection and try again.") + ("\n" + tail[-1][:200] if tail else ""))
-        run_lines(host_cmd(setup_argv("install", self.settings["claude_path"]), self.env), line, ended)
+        run_lines(host_cmd(setup_argv("install", self.settings), agents.environment(self.settings)), line, ended)

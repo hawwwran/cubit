@@ -28,14 +28,14 @@
       není vidět kostka, se označí hned po přidání.
     </p>
     <p>
-      The work is done by Claude Code, which has to be installed on the computer and signed in
+      The work is done by Claude Code or Codex, which has to be installed on the computer and signed in
       to your own account. It runs in a sandbox that lets it write to the project's folder only.
-      The photos it looks at are sent to Claude.
+      The photos it looks at are sent to Anthropic or OpenAI.
     </p>
     <p xml:lang="cs">
-      Práci dělá Claude Code, který musí být na počítači nainstalovaný a přihlášený k tvému
+      Práci dělá Claude Code nebo Codex, který musí být na počítači nainstalovaný a přihlášený k tvému
       účtu. Běží v sandboxu, který ho nechá zapisovat jen do složky projektu. Fotky, které si
-      prohlíží, se posílají do Claude.
+      prohlíží, se posílají firmě Anthropic nebo OpenAI.
     </p>
   </description>
 
@@ -65,6 +65,10 @@
     <screenshot type="default">
       <caption>A 3D model of a table with its measured dimensions</caption>
       <image>https://raw.githubusercontent.com/hawwwran/cubit/main/data/screenshots/result.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The agent asks when something is not clear</caption>
+      <image>https://raw.githubusercontent.com/hawwwran/cubit/main/data/screenshots/question.png</image>
     </screenshot>
     <screenshot>
       <caption>Photos are checked for cubes as they are added</caption>

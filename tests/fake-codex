@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Stands in for Codex in tests and screenshots: the events of `codex exec --json`, made up."""
+import json, os, sys, time
+
+if sys.argv[1:] == ["login", "status"]:
+    sys.exit()
+if sys.argv[1] == "sandbox":
+    open("made", "w").write("x")
+    sys.exit()
+prompt = sys.stdin.read()
+pause = float(os.environ.get("FAKE_PAUSE", "0"))
+open("work/argv.json", "w").write(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "tmpdir": os.environ.get("TMPDIR", "")}))
+
+
+def say(**event):
+    print(json.dumps(event), flush=True)
+    time.sleep(pause)
+
+
+if "lost" in sys.argv:
+    sys.exit("Error: thread/resume: thread/resume failed: no rollout found for thread id lost (code -32600)")
+say(type="thread.started", thread_id="fake-thread")
+say(type="turn.started")
+say(type="error", message="Reconnecting... 1/5")
+if "FAIL" in prompt:
+    say(type="turn.failed", error={"message": "unexpected status 401 Unauthorized: Missing bearer"})
+    sys.exit(1)
+say(type="item.completed", item={"type": "agent_message", "text": "I will look for the cubes first."})
+command = {"type": "command_execution", "command": "/bin/bash -lc 'python cube.py detect photos/*.jpg'"}
+say(type="item.started", item=command)
+say(type="item.completed", item=command)
+open("results/plan.txt", "w").write(prompt)
+say(type="item.completed", item={"type": "file_change", "changes": [{"path": os.path.join(os.getcwd(), "results/plan.txt"), "kind": "add"}]})
+say(type="item.completed", item={"type": "agent_message", "text": "The room is **4,998 ± 12 mm** long and 3,204 ± 9 mm wide. I put a first plan in the results.\n\nThe photos do not show how thick the outer wall is. Do you know it, or should I draw the usual 300 mm?"})
+say(type="turn.completed", usage={})

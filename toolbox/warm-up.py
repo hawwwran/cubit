@@ -1,5 +1,5 @@
-"""Builds a small solid once. The solidcraft package downloads its engine on first use,
-which the agent's sandbox, without a network, could not do."""
+"""Builds a small solid once. Where SolidCraft is not installed, its package downloads the
+program on first use, which the agent's sandbox, without a network, could not do."""
 import os
 import tempfile
 

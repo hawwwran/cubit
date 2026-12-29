@@ -1,11 +1,11 @@
-"""Merici kostka 100 mm - spolecna geometrie (mm). Stena: u=vpravo, v=nahoru pri pohledu zvenku, u x v = normala."""
+"""Measuring cube 100 mm - shared geometry (mm). Face: u=right, v=up seen from outside, u x v = normal."""
 import cv2, math, numpy as np
 from shapely.geometry import box, Polygon, Point
 from shapely.ops import unary_union
 from shapely import affinity
 E=100.; M=12.5; H=37.5; LH=.2
-CLR=.10; MAG=10.2; T_IN=.8; REC=1.0; REC_B=1.4   # REC_B: spodni stena, rezerva na provis mostu
-SEAT=4.2                                         # hloubka dna otvoru pro magnet od povrchu
+CLR=.10; MAG=10.2; T_IN=.8; REC=1.0; REC_B=1.4   # REC_B: bottom face, to spare for sagging bridges
+SEAT=4.2                                         # depth of the bottom of the magnet hole from the surface
 MC=31.25
 FACES={'+X':((1,0,0),(0,1,0),(0,0,1)),'-X':((-1,0,0),(0,-1,0),(0,0,1)),'+Y':((0,1,0),(-1,0,0),(0,0,1)),
        '-Y':((0,-1,0),(1,0,0),(0,0,1)),'+Z':((0,0,1),(1,0,0),(0,1,0)),'-Z':((0,0,-1),(1,0,0),(0,-1,0))}
@@ -22,12 +22,12 @@ def black(i,t=0.):
     if t: w.append(box(-H-1,H-t,H+1,H+1))
     return box(-H,-H,H,H).difference(unary_union(w)) 
 def magnets(f):
-    """[(u,v,pole)]: stejne orientovane kostky se pritahuji ve vsech osach"""
+    """[(u,v,pole)]: cubes with the same orientation attract each other along all axes"""
     n,u,v=map(np.array,FACES[f]); ax=int(np.argmax(abs(n))); s=n[ax]
     p=np.zeros(3); p[(ax+1)%3]=MC; p[(ax+2)%3]=-MC
     return [(float(p@u),float(p@v),'N' if s>0 else 'S'),(float(-p@u),float(-p@v),'S' if s>0 else 'N')]
 def longest(i,ang):
-    """nejdelsi nepodepreny most (mm) ve smeru ang"""
+    """longest unsupported bridge (mm) in the direction ang"""
     b=affinity.rotate(black(i),-ang,origin=(0,0)); best=0
     for y in np.arange(-53,53,.25):
         x=b.intersection(box(-60,y,60,y+.01))
@@ -42,5 +42,5 @@ def alloc():
     rest=[i for i in ids if i not in bot]
     return {f'K{k+1}':dict(zip(['+X','-X','+Y','-Y','+Z','-Z'],rest[5*k:5*k+5]+[bot[k]])) for k in range(4)},L
 if __name__=='__main__':
-    a,L=alloc(); print(a); print('mosty',L[:8],'uhel',bridge_angle())
+    a,L=alloc(); print(a); print('bridges',L[:8],'angle',bridge_angle())
     for f in FACES: print(f,magnets(f))

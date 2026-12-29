@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from cubit import agent, i18n  # noqa: E402
+from cubit import agent, claude, i18n  # noqa: E402
 
 
 def constants(path, names):
@@ -25,7 +25,7 @@ def constants(path, names):
 
 class Translations(unittest.TestCase):
     def keys(self):
-        found = {label for _pattern, label in agent._ACTIVITY} | {label for _id, label in agent.MODELS}
+        found = {label for _pattern, label in agent._ACTIVITY} | {label for _id, label in claude.MODELS}
         for path in (ROOT / "cubit").glob("*.py"):
             tree = ast.parse(path.read_text())
             for node in ast.walk(tree):
@@ -34,9 +34,11 @@ class Translations(unittest.TestCase):
                 if isinstance(node, ast.Assign) and getattr(node.targets[0], "attr", "") == "activity" and isinstance(node.value, ast.Constant):
                     found.add(node.value.value)
         found |= constants(ROOT / "cubit/widgets.py", ["KINDS"]) | constants(ROOT / "cubit/chat.py", ["IDEAS"]) | constants(ROOT / "cubit/setup_dialog.py", ["ROWS"])
+        found |= {c.value for n in ast.parse((ROOT / "cubit/preferences.py").read_text()).body if getattr(getattr(n, "targets", [None])[0], "id", "") == "SKILL_STATES"
+                  for row in n.value.values for c in (row.elts[0], row.elts[3])}
         found |= set(re.findall(r'^\s*return "([A-Z][^"]+)"', (ROOT / "cubit/agent.py").read_text(), re.M))
         found |= set(re.findall(r"::step ([A-Z][^\"]+)\"", (ROOT / "toolbox/setup.sh").read_text()))
-        return {k for k in found if k} - {"Claude Code", "TEXT", "No conversation found"}
+        return {k for k in found if k} - {"TEXT"}
 
     def test_everything_is_in_czech(self):
         self.assertEqual(sorted(self.keys() - set(i18n.CS)), [])

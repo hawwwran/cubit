@@ -3,8 +3,22 @@
 @define-color accent_color #0b6b64;
 
 .chat { padding: 18px 12px 28px 12px; }
-.bubble { background-color: alpha(@accent_bg_color, .13); border-radius: 18px 18px 5px 18px; padding: 10px 15px; }
-.answer { padding: 2px 4px; }
+.bubble { border-radius: 18px; padding: 10px 15px; }
+.bubble.mine { background-color: @accent_bg_color; color: @accent_fg_color; border-bottom-right-radius: 5px; }
+.bubble.mine > selection { background-color: alpha(@accent_fg_color, .3); color: @accent_fg_color; }
+.bubble.theirs { background-color: @card_bg_color; box-shadow: 0 1px 2px alpha(black, .09); border-top-left-radius: 5px; }
+.bubble.question { background-color: alpha(@accent_bg_color, .16); box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, .45); }
+.choice { border-radius: 18px; padding: 8px 15px; font-weight: 500; color: @accent_color; background: none; box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, .45); }
+.choice:hover { background-color: alpha(@accent_bg_color, .1); }
+.stamp { font-size: .78em; opacity: .6; margin: 0 6px; }
+.day { font-size: .8em; font-weight: 600; opacity: .7; background-color: alpha(currentColor, .07); border-radius: 99px; padding: 3px 12px; }
+.waiting { color: @accent_color; font-weight: 700; }
+row:selected .waiting { color: inherit; }
+.typing { padding: 13px 15px; }
+.dot { min-width: 7px; min-height: 7px; border-radius: 99px; background-color: currentColor; opacity: .3; animation: typing 1.2s ease-in-out infinite; }
+.dot:nth-child(2) { animation-delay: .2s; }
+.dot:nth-child(3) { animation-delay: .4s; }
+@keyframes typing { 0% { opacity: .3; } 30% { opacity: .9; } 60% { opacity: .3; } 100% { opacity: .3; } }
 .answer label.body-text { line-height: 1.42; }
 .answer .code { background-color: alpha(currentColor, .06); border-radius: 10px; padding: 10px 14px; font-family: monospace; font-size: .92em; }
 .answer .table { background-color: alpha(currentColor, .035); border-radius: 12px; padding: 4px 0; }
@@ -15,7 +29,6 @@
 .steps { font-size: .88em; }
 .steps > title, .steps title label { font-weight: 400; opacity: .62; }
 .steps .step { font-family: monospace; font-size: .86em; opacity: .7; }
-.activity { opacity: .75; }
 
 .photo { border-radius: 12px; background-color: alpha(currentColor, .07); }
 .photo picture, picture.photo { border-radius: 12px; }

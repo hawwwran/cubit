@@ -3,21 +3,24 @@
 # Cubit
 
 Real dimensions, 3D models and floor plans from photos. Put a printed measuring cube in the
-picture, drop the photos into a chat, say what you need. Claude Code on your own computer
-does the work, and the results come back as pictures and files.
+picture, drop the photos into a chat, say what you need. Claude Code or Codex on your own
+computer does the work, asks when something is unclear, and sends back pictures and files.
 
 ![A 3D model of a table with its measured dimensions](data/screenshots/result.png)
 
 - **Projects** on the left, a chat on the right. Each project is a folder with its photos,
   conversation and results.
 - **Photos are checked as you add them:** each one shows which cube is in it, or that none is.
+- **A chat as in a messenger:** when the agent needs to know something, it asks and waits; the
+  project then says *Waiting for your answer*, and the answers it offers can be clicked.
+- **Nothing is lost** when the work fails or Cubit is closed: *Try again* goes on with it.
 - **Results in the chat:** previews inline, models (STEP, STL, 3MF, SolidCraft) and plans
   (DXF) as cards with a save button.
 - Work goes on in one project while you look at another.
 - Czech on a Czech system, English elsewhere.
 
 The cubes (100 mm, printed in two colours) are in [`cube/`](cube/): files to print, how to put
-them together (in Czech) and the scripts that generate them.
+them together and the scripts that generate them.
 
 ## Install
 
@@ -34,22 +37,35 @@ From a checkout, without Flatpak (libadwaita 1.5 or newer):
 python3 -m cubit    # or just run it from here
 ```
 
-On the first start *Setup* shows what is missing: Claude Code, being signed in to it, the
-sandbox (`bubblewrap` and `socat`) and the measuring tools, which it installs itself into a
-Python environment of its own (about 200 MB to download, SolidCraft's engine included).
+On the first start *Setup* shows what is missing: the agent, being signed in to it, the
+sandbox (`bubblewrap`, for Claude Code also `socat`) and the measuring tools, which it installs
+itself into a Python environment of its own (about 200 MB to download). 3D models are
+built with SolidCraft: the one installed on the computer, in any version, or one that *Setup*
+downloads when there is none.
 
-## What Claude may do
+The agent is Claude Code if it is installed, else Codex; *Preferences* switches between them.
+After a switch a project goes on where it was: the new agent is told the conversation so far.
 
-It works without asking, so its limits are set in advance (`cubit/agent.py`):
+*Preferences* also shows whether the agent itself has the measuring skill in the version that
+belongs to this Cubit, and installs or updates it (`skills/measuring-cube` in the Claude Code
+or Codex profile). Cubit does not need that: it is for measuring from photos in the agent
+directly.
 
-- Its shell commands run in Claude Code's sandbox: they can write only to the project's
-  folder and have no network. Without a working sandbox it does not start.
+## What the agent may do
+
+It asks about the work, but never for permission, so its limits are set in advance
+(`cubit/claude.py`, `cubit/codex.py`), the same for both:
+
+- Its shell commands run in the agent's own sandbox: they can write only to the project's
+  folder and have no network. Claude Code's can also write to its own temporary folder,
+  `/tmp/claude-<user id>`. Claude Code does not start without a working sandbox; for Codex,
+  *Setup* tries the sandbox out.
 - Its file tools change files only in the project's folder.
-- Your own Claude Code settings, hooks and MCP servers are left out.
+- Your own settings, hooks, skills and MCP servers are left out.
 
 It can read other files on the computer, and what it reads, your photos included, goes to
-Claude under your account. Anthropic itself does not call this sandbox a security boundary:
-it guards against mistakes, not against someone who sets out to break it.
+Anthropic or OpenAI under your account. Such a sandbox guards against mistakes, not against
+someone who sets out to break it.
 
 ## Where things are
 
@@ -64,14 +80,16 @@ it guards against mistakes, not against someone who sets out to break it.
 | File | What it does |
 |---|---|
 | `projects.py`, `settings.py`, `paths.py` | what is on disk |
-| `agent.py` | Claude Code's command line, limits, instructions and output |
-| `toolbox.py`, `toolbox/` | the skill, its scripts, `setup.sh` that checks and prepares the computer |
+| `agent.py` | what both agents share: instructions, the prompt, their work in the user's words |
+| `claude.py`, `codex.py` | each agent's command line, limits and output |
+| `agents.py` | their common interface, and which one is used |
+| `toolbox.py`, `toolbox/` | the skill, its scripts, `with-solidcraft.sh` that hands the agent the installed SolidCraft, `setup.sh` that checks and prepares the computer, `skill.sh` that puts the skill into the agent |
 | `session.py` | one project's conversation and the run behind it |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |
 
-- `./run-tests.sh` runs the tests; `tests/fake-claude` stands in for Claude Code.
-- `tools/shots.py OUTDIR empty compose chat` takes pictures of the real window under Xvfb.
+- `./run-tests.sh` runs the tests; `tests/fake-claude` and `tests/fake-codex` stand in for the agents.
+- `tools/shots.py OUTDIR empty compose chat question` takes pictures of the real window under Xvfb.
 - A new module goes into `cubit/meson.build` too; a test checks that.
 
 ## Release

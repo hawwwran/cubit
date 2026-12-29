@@ -20,7 +20,7 @@ CS = {
     "New project": "Nový projekt", "Projects": "Projekty", "Project menu": "Nabídka projektu", "Menu": "Nabídka",
     "Preferences": "Nastavení", "Setup": "Příprava", "About Cubit": "O aplikaci Cubit", "Rename": "Přejmenovat",
     "Open folder": "Otevřít složku", "Delete": "Smazat", "Cancel": "Zrušit", "Create": "Vytvořit", "Rename project": "Přejmenovat projekt",
-    "Kitchen table": "Kuchyňský stůl", "Yesterday": "Včera", "Working…": "Pracuje…",
+    "Kitchen table": "Kuchyňský stůl", "Yesterday": "Včera", "Today": "Dnes", "Waiting for your answer": "Čeká na tvoji odpověď", "Write your answer": "Napiš odpověď", "Working…": "Pracuje…",
     "Open the project's folder": "Otevřít složku projektu",
     "Measure the world from photos": "Změř svět z fotek",
     "Put a cube in the picture, take photos, and get real dimensions, 3D models and plans.":
@@ -32,7 +32,7 @@ CS = {
     "The result is ready": "Výsledek je hotový",
     "A few things are needed before Cubit can work": "Než může Cubit pracovat, je potřeba pár věcí",
     "Could not prepare the tools: {error}": "Nepodařilo se připravit nástroje: {error}",
-    "Claude is still working": "Claude ještě pracuje",
+    "The agent is still working": "Agent ještě pracuje",
     "If you close Cubit now, the work stops. What is finished stays in the project.":
         "Když teď Cubit zavřeš, práce se zastaví. Co je hotové, v projektu zůstane.",
     "Keep working": "Pokračovat v práci", "Stop and close": "Zastavit a zavřít",
@@ -55,10 +55,13 @@ CS = {
     "Do not move the cubes while you take photos.": "Během focení s kostkami nehýbej.",
     "In a room, put three cubes on the floor in a triangle.": "V místnosti polož tři kostky na podlahu do trojúhelníku.",
     "Use the original files; messengers shrink photos.": "Použij původní soubory, chatovací aplikace fotky zmenšují.",
+    "No cube yet? Print one": "Ještě nemáš kostku? Vytiskni si ji",
+    "https://github.com/hawwwran/cubit/blob/main/cube/README.md": "https://github.com/hawwwran/cubit/blob/main/cube/README.cs.md",
     "No cube": "Bez kostky",
     "No cube was found in this photo. It can only be used for looking, not for measuring.":
         "Na téhle fotce není vidět kostka. Poslouží jen k prohlédnutí, ne k měření.",
-    "Stopped": "Zastaveno", "Done in {time}": "Hotovo za {time}", "Claude could not finish": "Claude práci nedokončil",
+    "Stopped": "Zastaveno", "Done in {time}": "Hotovo za {time}", "The work was not finished": "Práce není dokončená",
+    "Try again": "Zkusit znovu", "Cubit was closed before the work was finished": "Cubit se zavřel dřív, než byla práce hotová",
     # results
     "Save a copy": "Uložit kopii", "Open": "Otevřít", "Click to enlarge": "Kliknutím zvětšíš", "Saved as {name}": "Uloženo jako {name}",
     "Could not save: {error}": "Nepodařilo se uložit: {error}",
@@ -66,23 +69,24 @@ CS = {
     "3D model for printing": "3D model pro tisk", "3D model for CAD": "3D model pro CAD", "SolidCraft design": "Návrh pro SolidCraft",
     "3D model": "3D model", "CAD drawing": "Výkres pro CAD", "Document": "Dokument", "Table": "Tabulka", "Notes": "Poznámky", "Data": "Data",
     "Picture": "Obrázek", "File": "Soubor",
-    # what Claude is doing
-    "Getting started": "Začínám", "Reading how the cubes work": "Čtu si, jak fungují kostky", "Looking for cubes in the photos": "Hledám kostky na fotkách",
+    # what the agent is doing
+    "Thinking": "Přemýšlím", "Getting started": "Začínám", "Reading how the cubes work": "Čtu si, jak fungují kostky", "Looking for cubes in the photos": "Hledám kostky na fotkách",
     "Finding exact points": "Hledám přesné body", "Measuring": "Měřím", "Calculating dimensions": "Počítám rozměry", "Drawing a preview": "Kreslím náhled",
     "Building the 3D model": "Stavím 3D model", "Drawing the plan": "Kreslím plán", "Preparing the results": "Připravuji výsledky",
     "Looking at the photos": "Prohlížím si fotky", "Looking at details": "Prohlížím si detaily", "Working": "Pracuji", "Writing": "Píšu",
     "Stopping": "Zastavuji",
     # problems
-    "Claude Code is not signed in. Open a terminal, run claude and sign in, then try again.":
-        "Claude Code není přihlášený. Spusť v terminálu claude, přihlas se a zkus to znovu.",
-    "Claude's protective sandbox could not start. Open Setup from the menu to see what is missing.":
-        "Nepodařilo se spustit ochranný sandbox pro Claude. Co chybí, ukáže Příprava v nabídce.",
-    "Your Claude usage limit is reached. Try again after it resets.": "Vyčerpal se limit tvého účtu Claude. Zkus to, až se obnoví.",
-    "Claude Code was not found. Open Setup from the menu.": "Claude Code tu není nainstalovaný. Otevři v nabídce Přípravu.",
+    "The agent is not signed in. Open Setup from the menu to see how to sign in.":
+        "Agent není přihlášený. Jak se přihlásit, ukáže Příprava v nabídce.",
+    "The protective sandbox could not start. Open Setup from the menu to see what is missing.":
+        "Nepodařilo se spustit ochranný sandbox. Co chybí, ukáže Příprava v nabídce.",
+    "The usage limit of your account is reached. Try again after it resets.": "Vyčerpal se limit tvého účtu. Zkus to, až se obnoví.",
+    "The agent was not found. Open Setup from the menu.": "Agent tu není nainstalovaný. Otevři v nabídce Přípravu.",
     # setup
-    "Cubit works with Claude Code on this computer. This is what it needs.": "Cubit pracuje s aplikací Claude Code na tomhle počítači. Potřebuje k tomu:",
-    "The agent that does the work": "Agent, který udělá práci", "Signed in to Claude": "Přihlášení do Claude", "With your own account": "Tvým vlastním účtem",
-    "Protective sandbox": "Ochranný sandbox", "Keeps Claude inside the project's folder": "Nepustí Claude mimo složku projektu",
+    "Cubit works with Claude Code or Codex on this computer; choose in Preferences. This is what it needs.":
+        "Cubit pracuje s aplikací Claude Code nebo Codex na tomhle počítači, vybereš si v Nastavení. Potřebuje k tomu:",
+    "Agent": "Agent", "Does the work": "Dělá samotnou práci", "Signed in": "Přihlášení", "With your own account": "Tvým vlastním účtem",
+    "Protective sandbox": "Ochranný sandbox", "Keeps the agent inside the project's folder": "Nepustí agenta mimo složku projektu",
     "Measuring tools": "Měřicí nástroje", "Reads the cubes, builds models and plans": "Čtou kostky, staví modely a kreslí plány",
     "Run this in a terminal": "Spusť tohle v terminálu", "Copy": "Kopírovat", "Check again": "Zkontrolovat znovu", "Install": "Nainstalovat", "How to fix": "Jak na to",
     "Creating the Python environment": "Vytvářím prostředí Pythonu", "Downloading the measuring tools": "Stahuji měřicí nástroje",
@@ -91,9 +95,21 @@ CS = {
     "Installation failed. Check the internet connection and try again.": "Instalace se nepovedla. Zkontroluj připojení k internetu a zkus to znovu.",
     # preferences
     "Model": "Model", "Default": "Výchozí", "Fable": "Fable", "Opus": "Opus", "Sonnet": "Sonnet", "Haiku": "Haiku",
+    "Does the work in all projects, under the same limits": "Dělá práci ve všech projektech, se stejnými omezeními",
+    "Leave a field empty for the usual model, profile and installation.": "Prázdné pole znamená běžný model, profil a instalaci.",
+    "Profile folder, such as ~/.codex-personal": "Složka profilu, třeba ~/.codex-personal", "Path to the codex command": "Cesta k příkazu codex",
     "Default is the one set in Claude Code": "Výchozí je ten nastavený v Claude Code",
     "Profile folder, such as ~/.claude-personal": "Složka profilu, třeba ~/.claude-personal", "Path to the claude command": "Cesta k příkazu claude",
     "Leave the two paths empty to use your usual profile and installation.": "Když obě cesty necháš prázdné, použije se tvůj běžný profil a instalace.",
+    "Measuring skill": "Měřicí skill",
+    "Cubit always uses its own copy. Install the skill to let {agent} measure from photos outside Cubit too.":
+        "Cubit používá vždy vlastní kopii. Když skill nainstaluješ, bude {agent} umět měřit z fotek i mimo Cubit.",
+    "Skill in {agent}": "Skill pro {agent}", "Installed and up to date": "Nainstalovaný a aktuální", "Not installed": "Není nainstalovaný",
+    "Installed, but not the version that belongs to this Cubit": "Nainstalovaný, ale v jiné verzi, než patří k tomuhle Cubitu",
+    "Could not be checked": "Nepodařilo se ho zkontrolovat", "Update": "Aktualizovat", "Failed: {error}": "Nepovedlo se: {error}", "Try again": "Zkusit znovu",
+    "Another version in your Claude account": "Jiná verze v tvém účtu Claude",
+    "Claude Code gets it from your account and could use it instead. Remove it among the skills in Claude's settings.":
+        "Claude Code ji dostává z tvého účtu a mohl by použít ji. Odeber ji mezi skilly v nastavení Claude.",
     "Cubes": "Kostky",
     "Measure each printed cube with a caliper. An error of 0.1 mm in the pattern makes about 7 mm over 5 metres.":
         "Každou vytištěnou kostku změř posuvkou. Chyba 0,1 mm na vzoru udělá na 5 metrech asi 7 mm.",

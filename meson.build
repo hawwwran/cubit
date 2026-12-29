@@ -14,6 +14,6 @@ subdir('data')
 subdir('bin')
 
 # The skill and scripts the agent uses. The app copies them to its data folder.
-install_subdir('toolbox', install_dir: sharedir, exclude_directories: ['merici-kostka/scripts/__pycache__'])
+install_subdir('toolbox', install_dir: sharedir, exclude_directories: ['measuring-cube/scripts/__pycache__'])
 
 install_data('LICENSE', install_dir: get_option('datadir') / 'licenses' / app_id)

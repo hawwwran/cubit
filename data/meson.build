@@ -6,4 +6,8 @@ install_data(
   'icons/hicolor/scalable/apps' / app_id + '.svg',
   install_dir: get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps',
 )
+install_data(
+  'icons/hicolor/symbolic/apps' / app_id + '-symbolic.svg',
+  install_dir: get_option('datadir') / 'icons' / 'hicolor' / 'symbolic' / 'apps',
+)
 install_subdir('icons', install_dir: sharedir)

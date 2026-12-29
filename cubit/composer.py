@@ -74,6 +74,9 @@ class Composer(Gtk.Box):
         self._running = running
         self._refresh()
 
+    def set_asked(self, asked: bool) -> None:
+        self.hint.set_label(_("Write your answer") if asked else _("What do you need? Drop photos here too."))
+
     # --- contents
     def words(self) -> str:
         buffer = self.text.get_buffer()

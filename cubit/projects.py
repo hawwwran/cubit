@@ -1,7 +1,7 @@
 """Projects on disk: a folder per project. No GTK.
 
     <folder>/
-      project.json   name, times, the id of the conversation with Claude
+      project.json   name, times, the agent and the id of its conversation
       chat.jsonl     the messages, one JSON object a line
       photos/        the photos as they were given, never changed
       work/          the agent's scratch: crops, measurements, scripts
@@ -28,6 +28,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from .paths import projects_dir
 
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"}
+_LIST_ITEM = re.compile(r"\s*([-*•]|\d+[.)])\s")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 MODEL_TYPES = {".stl", ".3mf", ".step", ".stp", ".obj", ".sc", ".glb", ".dxf"}
 
@@ -53,6 +54,8 @@ class Project:
     created: float = 0
     updated: float = 0
     session: str = ""
+    agent: str = "claude"   # whose session that is
+    waiting: bool = False   # the last answer ends with a question
     extra: Dict = field(default_factory=dict)
 
     @property
@@ -60,7 +63,8 @@ class Project:
         return self.path.name
 
     def save(self) -> None:
-        data = {**self.extra, "name": self.name, "created": self.created, "updated": self.updated, "session": self.session}
+        data = {**self.extra, "name": self.name, "created": self.created, "updated": self.updated, "session": self.session,
+                "agent": self.agent, "waiting": self.waiting}
         part = self.path / "project.json.part"
         part.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(part, self.path / "project.json")
@@ -106,10 +110,37 @@ class Project:
         """Every file under results/ with its time and size, to tell what a turn made."""
         out = {}
         for item in sorted((self.path / "results").rglob("*")):
-            if item.is_file() and not item.is_symlink() and not item.name.startswith(".") and not item.name.endswith(".part"):
+            if item.is_file() and not item.is_symlink() and not item.name.startswith(".") and not item.name.endswith((".part", ".bak")):
                 stat = item.stat()
                 out[str(item.relative_to(self.path))] = (stat.st_mtime_ns, stat.st_size)
         return out
+
+
+def split_question(message: Dict) -> Tuple[str, str]:
+    """(the last text without its question, the question). An answer asks when its last paragraph
+    ends with a question mark; a list of possible answers under it belongs to the question."""
+    text = next((b["text"] for b in reversed(message.get("blocks") or ()) if b["t"] == "text"), "").strip()
+    lines = text.split("\n")
+    end = len(lines)
+    while end and (not lines[end - 1].strip() or _LIST_ITEM.match(lines[end - 1])):
+        end -= 1
+    rest, _, last = "\n".join(lines[:end]).strip().rpartition("\n\n")
+    asks = any(part.rstrip(' *_")”“').endswith("?") for part in (last, text))
+    if not asks or message.get("error") or message.get("stopped"):
+        return text, ""
+    return rest.strip(), text[len(rest):].strip()
+
+
+def split_answers(question: str) -> Tuple[str, List[str]]:
+    """(the question, the answers it offers), for a question that ends with a list of them. A list
+    of further questions is not one to choose from."""
+    lines = question.split("\n")
+    first = next((i for i, line in enumerate(lines) if _LIST_ITEM.match(line)), len(lines))
+    answers = [_LIST_ITEM.sub("", line, count=1).replace("**", "").replace("`", "").strip() for line in lines[first:] if line.strip()]
+    clean = all(_LIST_ITEM.match(line) and line == line.lstrip() for line in lines[first:] if line.strip())
+    if not first or not clean or not 2 <= len(answers) <= 6 or any(not a or a.endswith("?") for a in answers):
+        return question, []
+    return "\n".join(lines[:first]).strip(), answers
 
 
 def new_files(before: Dict, after: Dict) -> List[str]:
@@ -137,8 +168,9 @@ class Store:
             return None
         if not isinstance(data, dict):
             return None
-        known = {k: data.pop(k, d) for k, d in (("name", folder.name), ("created", 0), ("updated", 0), ("session", ""))}
-        return Project(folder, str(known["name"]), known["created"], known["updated"], known["session"] or "", data)
+        known = {k: data.pop(k, d) for k, d in (("name", folder.name), ("created", 0), ("updated", 0), ("session", ""), ("agent", "claude"), ("waiting", False))}
+        return Project(folder, str(known["name"]), known["created"], known["updated"], known["session"] or "",
+                       str(known["agent"]), bool(known["waiting"]), data)
 
     def create(self, name: str) -> Project:
         self.root.mkdir(parents=True, exist_ok=True)

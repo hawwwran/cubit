@@ -16,9 +16,15 @@ DEFAULTS: Dict[str, Any] = {
     "last_project": "",
     "width": 1080,
     "height": 760,
-    "model": "",          # "" leaves the choice to Claude Code
-    "claude_path": "",    # "" finds it
-    "claude_config": "",  # CLAUDE_CONFIG_DIR, "" for the default profile
+    "agent": "",          # "claude" or "codex"; "" takes Claude Code if it is there, else Codex
+    # for each agent: the model, "" for its default; the program, "" finds it; the profile
+    # folder (CLAUDE_CONFIG_DIR, CODEX_HOME), "" for the usual one
+    "claude_model": "",
+    "claude_path": "",
+    "claude_config": "",
+    "codex_model": "",
+    "codex_path": "",
+    "codex_config": "",
     # Measured with a caliper: {"K1": {"edge": 99.9, "marker": 74.9}}
     "cubes": {},
 }
@@ -31,6 +37,8 @@ def load(path: Optional[Path] = None) -> Dict[str, Any]:
     except (OSError, ValueError):
         return merged
     if isinstance(stored, dict):
+        if "model" in stored:  # 0.1.0, before there was a second agent
+            stored.setdefault("claude_model", stored.pop("model"))
         merged.update(stored)
     if not isinstance(merged["cubes"], dict):
         merged["cubes"] = {}

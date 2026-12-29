@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pictures of the app without a person at it: tools/shots.py OUTDIR SCENE...
 
-Runs the real window under Xvfb against tests/fake-claude and a scratch data folder.
+Runs the real window under Xvfb against tests/fake-claude (or fake-codex with
+SHOT_AGENT=codex) and a scratch data folder.
 Needs python3-gi, Xvfb, xdotool and ImageMagick's `import`."""
 import os
 import shutil
@@ -17,6 +18,10 @@ if not os.environ.get("CUBIT_SHOTS"):
     home = tempfile.mkdtemp(prefix="cubit-shots-")
     env = {**os.environ, "CUBIT_SHOTS": "1", "XDG_DATA_HOME": f"{home}/data", "XDG_CONFIG_HOME": f"{home}/config", "GSK_RENDERER": "cairo",
            "LANGUAGE": os.environ.get("SHOT_LANG", "cs"), "GTK_A11Y": "none", "GTK_USE_PORTAL": "0", "GDK_DEBUG": "no-portals", "GDK_BACKEND": "x11", "PYTHONPATH": str(ROOT)}
+    # The plain look, not the theme of the computer the pictures are taken on.
+    env["GSETTINGS_BACKEND"] = "keyfile"
+    os.makedirs(f"{home}/config/glib-2.0/settings")
+    Path(f"{home}/config/glib-2.0/settings/keyfile").write_text("[org/gnome/desktop/interface]\ngtk-theme='Adwaita'\nicon-theme='Adwaita'\n")
     venv = os.environ.get("CUBIT_VENV")
     if venv:
         os.makedirs(f"{home}/data/cubit")
@@ -33,7 +38,8 @@ from gi.repository import Adw, GLib  # noqa: E402
 from cubit import app as app_module, settings  # noqa: E402
 
 width, height = map(int, os.environ.get("SHOT_SIZE", "1180x820").split("x"))
-settings.save({**settings.load(), "claude_path": str(ROOT / "tests/fake-claude"), "width": width, "height": height})
+settings.save({**settings.load(), "agent": os.environ.get("SHOT_AGENT", ""),
+               "claude_path": str(ROOT / "tests/fake-claude"), "codex_path": str(ROOT / "tests/fake-codex"), "width": width, "height": height})
 app = app_module.CubitApp()
 if os.environ.get("SHOT_DARK"):
     Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
@@ -87,6 +93,14 @@ def run(_app):
         adjustment = window.chat.scroll.get_vadjustment()
         adjustment.set_value(max(0, adjustment.get_upper() - 2 * adjustment.get_page_size() + 40))
         shot("chat-up")
+        adjustment.set_value(adjustment.get_value() + 340)
+        shot("result")
+    if "question" in scenes:
+        window.current.send("Now add a shelf under the top, please." if english else "Přidej tam prosím ještě polici pod desku.", [])
+        while window.current.running:
+            spin(.3)
+        spin(1)
+        shot("question")
     if "error" in scenes:
         window.current.send("FAIL", [])
         spin(1.5)

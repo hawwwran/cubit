@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import shutil
 import time
 from pathlib import Path
@@ -10,25 +9,20 @@ from typing import Dict, Optional
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from . import agent, detect, settings as settings_store, toolbox
-from .chat import ChatView
+from . import agents, detect, settings as settings_store, toolbox
+from .chat import ChatView, day
 from .composer import Composer
 from .i18n import _
 from .preferences import Preferences
-from .projects import Project, Store
+from .projects import Project, Store, split_question
 from .session import Session
 from .setup_dialog import SetupDialog, check
 from .toolbox import Status
 
 
 def when(stamp: float) -> str:
-    day = datetime.date.fromtimestamp(stamp)
-    days = (datetime.date.today() - day).days
-    if days == 0:
-        return time.strftime("%H:%M", time.localtime(stamp))
-    if days == 1:
-        return _("Yesterday")
-    return f"{day.day}. {day.month}. {day.year}" if _("DATE") == "cs" else day.strftime("%-d %b %Y")
+    name = day(stamp)
+    return time.strftime("%H:%M", time.localtime(stamp)) if name == _("Today") else name
 
 
 class ProjectRow(Gtk.ListBoxRow):
@@ -69,7 +63,9 @@ class ProjectRow(Gtk.ListBoxRow):
 
     def refresh(self, running: bool = False) -> None:
         self.name.set_label(self.project.name)
-        self.time.set_label(_("Working…") if running else when(self.project.updated))
+        waiting = self.project.waiting and not running
+        self.time.set_label(_("Working…") if running else _("Waiting for your answer") if waiting else when(self.project.updated))
+        self.time.set_css_classes(["caption", "waiting" if waiting else "dim-label"])
         self.spinner.set_visible(running)
         self.spinner.set_spinning(running)
 
@@ -109,7 +105,7 @@ class Window(Adw.ApplicationWindow):
         except OSError as error:
             self.toast(_("Could not prepare the tools: {error}").format(error=error))
         self._load()
-        check(self.settings["claude_path"], self._env(), self._checked)
+        check(self.settings, self._checked)
 
     # --- layout
     def _sidebar(self) -> Gtk.Widget:
@@ -155,8 +151,8 @@ class Window(Adw.ApplicationWindow):
         self.banner = Adw.Banner(button_label=_("Setup"), action_name="win.setup")
         view.add_top_bar(self.banner)
 
-        self.chat = ChatView(self._idea, self.show_setup)
         self.composer = Composer()
+        self.chat = ChatView(self.composer.set_words, self.show_setup)
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda *_a: self.current and self.current.stop())
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -227,7 +223,7 @@ class Window(Adw.ApplicationWindow):
 
     def session(self, project: Project) -> Session:
         if project.id not in self.sessions:
-            session = Session(project, self.settings, lambda: self.settings["claude_path"] or (self.status.claude if self.status else ""))
+            session = Session(project, self.settings, lambda: agents.program(self.settings, self.status))
             session.connect("state", self._state)
             self.sessions[project.id] = session
         return self.sessions[project.id]
@@ -240,6 +236,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.set_visible_child_name("project")
         self.chat.show_session(self.current)
         self.composer.show_project(self.current.project, self.current.running)
+        self.composer.set_asked(project.waiting)
         self.list.select_row(self._row(project))
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)
@@ -303,9 +300,6 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     # --- talking
-    def _idea(self, text: str) -> None:
-        self.composer.set_words(text)
-
     def _send(self, _composer, text: str, photos: list) -> None:
         if self.status and not self.status.ready:
             self.composer.set_words(text)
@@ -325,16 +319,14 @@ class Window(Adw.ApplicationWindow):
                 self.list.select_row(self._row(self.current.project))
         if session is self.current:
             self.composer.set_running(session.running)
+            self.composer.set_asked(session.project.waiting)
         if not session.running and not self.is_active() and not self._closing:
             note = Gio.Notification.new(session.project.name)
             message = session.messages[-1]
-            note.set_body(_("Claude could not finish") if message.get("error") else _("The result is ready"))
+            note.set_body(_("The work was not finished") if message.get("error") else split_question(message)[1] or _("The result is ready"))
             self.get_application().send_notification(session.project.id, note)
 
     # --- setup, preferences
-    def _env(self) -> dict:
-        return agent.environment(self.settings["claude_config"])
-
     def _checked(self, status: Status) -> None:
         self.status = status
         self.banner.set_title(_("A few things are needed before Cubit can work"))
@@ -343,11 +335,11 @@ class Window(Adw.ApplicationWindow):
             detect.forget_unknown()
 
     def show_setup(self) -> None:
-        SetupDialog(self.status, self.settings, self._env(), self._checked).present(self)
+        SetupDialog(self.status, self.settings, self._checked).present(self)
 
     def show_preferences(self) -> None:
-        dialog = Preferences(self.settings, self._changed)
-        dialog.connect("closed", lambda *_a: check(self.settings["claude_path"], self._env(), self._checked))
+        dialog = Preferences(self.settings, agents.current(self.settings, self.status), self._changed)
+        dialog.connect("closed", lambda *_a: check(self.settings, self._checked))
         dialog.present(self)
 
     def _changed(self) -> None:
@@ -361,7 +353,7 @@ class Window(Adw.ApplicationWindow):
     def _close(self, *_args) -> bool:
         running = [s for s in self.sessions.values() if s.running]
         if running and not self._closing:
-            dialog = Adw.AlertDialog(heading=_("Claude is still working"), body=_("If you close Cubit now, the work stops. What is finished stays in the project."))
+            dialog = Adw.AlertDialog(heading=_("The agent is still working"), body=_("If you close Cubit now, the work stops. What is finished stays in the project."))
             dialog.add_response("cancel", _("Keep working"))
             dialog.add_response("close", _("Stop and close"))
             dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)

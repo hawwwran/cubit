@@ -16,8 +16,8 @@ does the work, and the results come back as pictures and files.
 - Work goes on in one project while you look at another.
 - Czech on a Czech system, English elsewhere.
 
-The cubes (100 mm, printed in two colours) and the measuring skill come from the
-measure-cube project.
+The cubes (100 mm, printed in two colours) are in [`cube/`](cube/): files to print, how to put
+them together (in Czech) and the scripts that generate them.
 
 ## Install
 
@@ -72,7 +72,6 @@ it guards against mistakes, not against someone who sets out to break it.
 
 - `./run-tests.sh` runs the tests; `tests/fake-claude` stands in for Claude Code.
 - `tools/shots.py OUTDIR empty compose chat` takes pictures of the real window under Xvfb.
-- `tools/sync-skill.sh` copies the skill from `../measure-cube`, where it is maintained.
 - A new module goes into `cubit/meson.build` too; a test checks that.
 
 ## Release

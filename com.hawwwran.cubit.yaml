@@ -28,3 +28,4 @@ modules:
         skip:
           - build-dir
           - .flatpak-builder
+          - cube

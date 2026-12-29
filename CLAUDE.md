@@ -7,6 +7,7 @@ GTK 4 / libadwaita app in Python; `README.md` says what it does and which file d
   sandbox), settings sources or MCP servers there. `tests/test_core.py` checks this.
 - No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `toolbox.py`, `markup.py`, `host.py`.
 - Every text the user sees goes through `_()` and has a Czech line in `i18n.py`.
-- The skill in `toolbox/merici-kostka` is a copy; change it in measure-cube, then `tools/sync-skill.sh`.
+- The measuring skill is maintained in `toolbox/merici-kostka`. Its cube geometry and IDs must match
+  `cube/generator`, which made the printed cubes.
 - After a change to the interface, take pictures with `tools/shots.py` and look at them.
 - Checks: `./run-tests.sh`.

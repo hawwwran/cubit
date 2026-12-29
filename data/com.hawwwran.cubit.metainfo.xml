@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.hawwwran.cubit</id>
+  <name>Cubit</name>
+  <summary>Real dimensions from photos</summary>
+  <summary xml:lang="cs">Skutečné rozměry z fotek</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <description>
+    <p>
+      Put a printed 100 mm measuring cube next to a table or on the floor of a room, take a
+      few photos and drop them into a chat. Say what you need, and Cubit gives you real
+      dimensions, a 3D model or a floor plan, as files you can print or open in CAD.
+    </p>
+    <p xml:lang="cs">
+      Postav vytištěnou 100mm měřicí kostku ke stolu nebo na podlahu místnosti, udělej pár
+      fotek a přetáhni je do chatu. Napiš, co potřebuješ, a Cubit ti dá skutečné rozměry, 3D
+      model nebo půdorys, jako soubory pro tisk nebo CAD.
+    </p>
+    <p>
+      Each project keeps its photos, conversation and results in a folder of its own. Photos
+      without a visible cube are marked as soon as they are added.
+    </p>
+    <p xml:lang="cs">
+      Každý projekt má svoje fotky, konverzaci a výsledky ve vlastní složce. Fotky, na kterých
+      není vidět kostka, se označí hned po přidání.
+    </p>
+    <p>
+      The work is done by Claude Code, which has to be installed on the computer and signed in
+      to your own account. It runs in a sandbox that lets it write to the project's folder only.
+      The photos it looks at are sent to Claude.
+    </p>
+    <p xml:lang="cs">
+      Práci dělá Claude Code, který musí být na počítači nainstalovaný a přihlášený k tvému
+      účtu. Běží v sandboxu, který ho nechá zapisovat jen do složky projektu. Fotky, které si
+      prohlíží, se posílají do Claude.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">com.hawwwran.cubit.desktop</launchable>
+
+  <developer id="com.hawwwran">
+    <name>hawwwran</name>
+  </developer>
+
+  <url type="homepage">https://github.com/hawwwran/cubit</url>
+  <url type="bugtracker">https://github.com/hawwwran/cubit/issues</url>
+  <url type="vcs-browser">https://github.com/hawwwran/cubit</url>
+
+  <categories>
+    <category>Graphics</category>
+    <category>Engineering</category>
+  </categories>
+
+  <content_rating type="oars-1.1"/>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#a9dcd6</color>
+    <color type="primary" scheme_preference="dark">#0b4a45</color>
+  </branding>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>A 3D model of a table with its measured dimensions</caption>
+      <image>https://raw.githubusercontent.com/hawwwran/cubit/main/data/screenshots/result.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Photos are checked for cubes as they are added</caption>
+      <image>https://raw.githubusercontent.com/hawwwran/cubit/main/data/screenshots/photos.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The start of a project</caption>
+      <image>https://raw.githubusercontent.com/hawwwran/cubit/main/data/screenshots/project.png</image>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-29">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

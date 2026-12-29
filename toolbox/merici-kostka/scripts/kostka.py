@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Mereni z fotek podle merici kostky (ArUco 4x4, hrana 100 mm). Potrebuje: numpy, scipy, opencv-contrib-python, pillow.
+  kostka.py detect FOTO...                          co je na fotkach a jak spolehlive
+  kostka.py zoom FOTO X Y [--size 400] -o OUT.png   vyrez s pixelovou siti pro presny odecet bodu
+  kostka.py plane FOTO --on floor|+X|K1:+Z --pts "x,y x,y ..."      vzdalenosti v jedne rovine (1 fotka)
+  kostka.py height FOTO --base x,y --top x,y        svisla vyska nad podlahou (1 fotka)
+  kostka.py solve PROJEKT.json [-o OUT.json] [--dxf PLAN.dxf]        vice fotek: 3D body, rozmery, pudorys
+Souradnice jsou pixely fotky po otoceni podle EXIF. Delky v mm."""
+import argparse, json, math, os, sys
+import numpy as np, cv2
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation as Ro
+
+EDGE, MARK = 100., 75.
+CUBES = {'K1': {'+X': 7, '-X': 10, '+Y': 13, '-Y': 15, '+Z': 17, '-Z': 85},
+         'K2': {'+X': 21, '-X': 22, '+Y': 23, '-Y': 24, '+Z': 30, '-Z': 87},
+         'K3': {'+X': 34, '-X': 37, '+Y': 38, '-Y': 40, '+Z': 41, '-Z': 142},
+         'K4': {'+X': 42, '-X': 43, '+Y': 45, '-Y': 48, '+Z': 49, '-Z': 184}}
+# stena: (normala, u = vpravo, v = nahoru) pri pohledu zvenku; u x v = normala
+FACES = {k: tuple(np.array(a, float) for a in v) for k, v in {
+    '+X': ((1,0,0),(0,1,0),(0,0,1)), '-X': ((-1,0,0),(0,-1,0),(0,0,1)), '+Y': ((0,1,0),(-1,0,0),(0,0,1)),
+    '-Y': ((0,-1,0),(1,0,0),(0,0,1)), '+Z': ((0,0,1),(1,0,0),(0,1,0)), '-Z': ((0,0,-1),(1,0,0),(0,-1,0))}.items()}
+ID2 = {i: (c, f) for c, d in CUBES.items() for f, i in d.items()}
+DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250)
+SIZE = {}   # skutecne rozmery: {'K1': {'edge': 99.9, 'marker': 74.9}}
+HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.exists(os.path.join(HERE, 'rozmery.json')): SIZE = json.load(open(os.path.join(HERE, 'rozmery.json')))
+edge = lambda c: float(SIZE.get(c, {}).get('edge', EDGE))
+mark = lambda c: float(SIZE.get(c, {}).get('marker', MARK))
+
+def on_face(c, f, a, b):
+    n, u, v = FACES[f]; return n*edge(c)/2 + u*a + v*b
+
+def thin(c):
+    """nejmensi vyska vzoru kolmo na jeho hrany (px)"""
+    h = []
+    for k in range(4):
+        e = c[(k+1) % 4]-c[k]; e = e/np.linalg.norm(e); h += [abs(e[0]*(c[(k+j) % 4]-c[k])[1]-e[1]*(c[(k+j) % 4]-c[k])[0]) for j in (2, 3)]
+    return float(min(h))
+
+def edges(g, c, mod):
+    """rohy vzoru jako pruseciky primek prolozenych hranami bila/cerna (bez posunu, ktery ma cornerSubPix u rozmazanych rohu)"""
+    c = np.array(c, float); g = g.astype(np.float32)
+    for it in range(4):
+        ln = []; mid = c.mean(0)
+        for k in range(4):
+            p, q = c[k], c[(k+1) % 4]; e = (q-p)/np.linalg.norm(q-p); n = np.array([e[1], -e[0]]); n = n if n @ (p-mid) > 0 else -n
+            hw = float(np.clip(.45*min((p-c[(k+2) % 4]) @ n, (p-c[(k+3) % 4]) @ n)/6, 1., 8)); s = np.linspace(-hw, hw, 33)   # pole kolmo na hranu
+            t = np.linspace(.06, .94, int(np.clip(np.linalg.norm(q-p), 12, 200))); X = p+t[:, None]*(q-p); Y = X[:, None]+s[:, None]*n
+            I = cv2.remap(g, Y[..., 0].astype(np.float32), Y[..., 1].astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            lo, hi = I[:, :4].mean(1), I[:, -4:].mean(1); m = ((lo+hi)/2)[:, None]; up = (I[:, :-1] < m) & (I[:, 1:] >= m); ok = up.any(1) & (hi-lo > 15)
+            if ok.sum() < 6: return None
+            j = up.argmax(1); r = np.arange(len(I)); f = (m[:, 0]-I[r, j])/np.maximum(I[r, j+1]-I[r, j], 1e-6); d = s[j]+f*(s[1]-s[0])
+            Z = (X+d[:, None]*n)[ok]
+            vx, vy, x0, y0 = cv2.fitLine(Z.astype(np.float32), cv2.DIST_HUBER, 0, .001, .001).ravel(); ln.append((float(vy), -float(vx), float(vy*x0-vx*y0)))
+        new = np.array([np.linalg.solve([ln[k-1][:2], ln[k][:2]], [ln[k-1][2], ln[k][2]]) for k in range(4)])
+        if np.abs(new-c).max() > max(3, .5*mod): return None
+        done = np.abs(new-c).max() < .005; c = new
+        if done: break
+    return c
+
+def die(m): sys.exit('CHYBA: ' + m)
+
+def load(path):
+    from PIL import Image, ImageOps
+    try:
+        import pillow_heif; pillow_heif.register_heif_opener()
+    except ImportError: pass
+    try: im = Image.open(path)
+    except Exception as e: die(f'{path}: nejde otevrit ({e}). HEIC: pip install pillow-heif, nebo prevest na JPEG.')
+    ex = im.getexif(); sub = ex.get_ifd(0x8769); f35 = sub.get(0xA405); model = str(ex.get(0x0110, ''))
+    im = ImageOps.exif_transpose(im).convert('RGB'); a = cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+    h, w = a.shape[:2]; f = float(f35)/43.2666*math.hypot(w, h) if f35 else None
+    return a, f, (model, float(f35) if f35 else None, tuple(sorted((w, h))))
+
+def detect(img):
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    p = cv2.aruco.DetectorParameters(); p.minMarkerPerimeterRate = .008; p.adaptiveThreshWinSizeMax = 43
+    p.adaptiveThreshWinSizeStep = 10; p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
+    det = cv2.aruco.ArucoDetector(DICT, p); found = {}
+    for s in (1., .5, .25):
+        if s < 1 and max(g.shape)*s < 700: break
+        q = g if s == 1 else cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        c, ids, _ = det.detectMarkers(q)
+        for cc, i in zip(c, [] if ids is None else ids.ravel()):
+            if int(i) in ID2: found.setdefault(int(i), (cc[0]+.5)/s-.5)
+    out = []
+    for i, c in found.items():
+        cube, face = ID2[i]; m = mark(cube)
+        px = min(np.linalg.norm(c[k]-c[(k+1)%4]) for k in range(4)); mod = px/6
+        Q = edges(g, c, mod)
+        if Q is None: Q = cv2.cornerSubPix(g, np.float32(c).reshape(-1, 1, 2).copy(), (2, 2), (-1, -1), (3, 30, .01))[:, 0].astype(float)
+        uv = [(-m/2, m/2), (m/2, m/2), (m/2, -m/2), (-m/2, -m/2)]; P = list(Q)
+        out.append(dict(id=i, cube=cube, face=face, px=thin(c), w=min(1., thin(c)/20), obj=np.array([on_face(cube, face, a, b) for a, b in uv]), img=np.array(P, float)))
+    return out
+
+def Kmat(f, wh): return np.array([[f, 0, (wh[0]-1)/2], [0, f, (wh[1]-1)/2], [0, 0, 1.]])
+
+def pose(ms, K):
+    """poloha kostky vuci fotoaparatu: (rvec, tvec, rms px, pomer chyb dvou reseni)"""
+    O = np.concatenate([m['obj'] for m in ms]); P = np.concatenate([m['img'] for m in ms]); sols = []
+    if len(ms) == 1:
+        n, u, v = FACES[ms[0]['face']]; R = np.stack([u, v, n]); c = ms[0]
+        L = (O @ R.T); z = L[0, 2]; L = L-[0, 0, z]
+        _, rs, ts, _ = cv2.solvePnPGeneric(L, P, K, None, flags=cv2.SOLVEPNP_IPPE)
+        for r, t in zip(rs, ts):
+            A = cv2.Rodrigues(r)[0] @ R; sols.append((cv2.Rodrigues(A)[0], t - A @ (n*z).reshape(3, 1)))
+    else:
+        ok, r, t = cv2.solvePnP(O, P, K, None, flags=cv2.SOLVEPNP_SQPNP); sols = [(r, t)]
+    res = []
+    for r, t in sols:
+        r, t = cv2.solvePnPRefineLM(O, P, K, None, r, t)
+        e = cv2.projectPoints(O, r, t, K, None)[0][:, 0]-P; res.append((float(np.sqrt((e**2).sum(1).mean())), r.ravel(), t.ravel()))
+    res.sort(key=lambda x: x[0]); amb = res[1][0]/max(res[0][0], .05) if len(res) > 1 else None
+    return res[0][1], res[0][2], res[0][0], amb
+
+def analyse(path, f_arg=None):
+    img, f, grp = load(path); h, w = img.shape[:2]; ms = detect(img); by = {}
+    for m in ms: by.setdefault(m['cube'], []).append(m)
+    src = 'EXIF'
+    if f_arg: f, src = f_arg, 'zadano'
+    if not f:
+        multi = [v for v in by.values() if len(v) > 1]; src = 'odhad z kostky'
+        if multi:
+            fs = np.geomspace(.4, 3, 60)*max(w, h); f = float(min(fs, key=lambda q: sum(pose(v, Kmat(q, (w, h)))[2] for v in multi)))
+        else: f, src = .75*max(w, h), 'HRUBY ODHAD'
+    K = Kmat(f, (w, h)); cubes = {}
+    for c, v in by.items():
+        r, t, e, amb = pose(v, K); R = cv2.Rodrigues(r)[0]
+        down = min(FACES, key=lambda k: -(R @ FACES[k][0])[1])    # stena mirici nejvic dolu v obraze
+        cubes[c] = dict(r=r, t=t, rms=e, amb=amb, faces=[m['face'] for m in v], px=max(m['px'] for m in v), down=down, ms=v)
+    return dict(path=path, wh=(w, h), f=f, fsrc=src, K=K, cubes=cubes, group=grp)
+
+def warn(c, s=None):
+    w = []
+    if s and s['fsrc'] in ('odhad z kostky', 'HRUBY ODHAD'): w.append('fotka nema ohnisko v EXIF, f je jen odhad: pouzij original')
+    if len(c['faces']) == 1: w.append('jen 1 stena, naklon je nejisty' + (' (DVE MOZNA RESENI)' if c['amb'] and c['amb'] < 2 else ''))
+    if c['px'] < 30: w.append('vzor pod 30 px (nebo hodne zesikmeny), slaba presnost')
+    if c['rms'] > 1.5: w.append('velka chyba projekce: rozmazani, spatne f nebo zkresleni objektivu')
+    return w
+
+def cmd_detect(a):
+    out = []
+    for p in a.photos:
+        s = analyse(p, a.f)
+        out.append(dict(foto=p, rozliseni=s['wh'], f_px=round(s['f'], 1), f_zdroj=s['fsrc'], kostky={c: dict(steny=v['faces'], vzor_px=round(v['px'], 1),
+            vzdalenost_mm=round(float(np.linalg.norm(v['t']))), chyba_px=round(v['rms'], 2), dole=v['down'], varovani=warn(v, s)) for c, v in s['cubes'].items()}))
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+
+def pts(s): return np.array([[float(q) for q in p.split(',')] for p in s.split()])
+
+def pick(s, name):
+    if not s['cubes']: die('na fotce neni zadna kostka; pouzij original fotky, ne zmenseninu')
+    if name and name not in s['cubes']: die(f"kostka {name} na fotce neni, jsou tam: {', '.join(s['cubes'])}")
+    return name or max(s['cubes'], key=lambda c: (len(s['cubes'][c]['faces']) > 1, s['cubes'][c]['px']))
+
+def ray_plane(P, f, wh, R, t, n, d):
+    """prusecik paprsku s rovinou n.X = d v soustave kostky"""
+    C = -R.T @ t; D = np.c_[(P-[(wh[0]-1)/2, (wh[1]-1)/2])/f, np.ones(len(P))] @ R; k = (d-n @ C)/(D @ n)
+    if (k <= 0).any(): die('bod nelezi v zadane rovine (paprsek ji mine), zkontroluj rovinu a pixely')
+    return C + D*k[:, None]
+
+def mc(s, c, fn, click, N=80):
+    """nejistota 1 sigma: sum rohu 0.3 px, odecet bodu, ohnisko 2 % (10 % bez EXIF)"""
+    rng = np.random.default_rng(0); v = s['cubes'][c]; out = []
+    for _ in range(N):
+        f = s['f']*(1+rng.normal(0, dict(EXIF=.02, zadano=.005).get(s['fsrc'], .1))); ms = [dict(m, img=m['img']+rng.normal(0, .3, m['img'].shape)) for m in v['ms']]
+        r, t, _, _ = pose(ms, Kmat(f, s['wh'])); 
+        try: out.append(fn(f, cv2.Rodrigues(r)[0], t, lambda P: P+rng.normal(0, click, P.shape)))
+        except SystemExit: pass
+    return np.std(out, 0)
+
+def cmd_plane(a):
+    s = analyse(a.photo, a.f); P = pts(a.pts); on = a.on; name = a.cube
+    if len(P) < 2: die('zadej aspon dva body')
+    if ':' in on: name, on = on.split(':')
+    c = pick(s, name); v = s['cubes'][c]; f = a.down or v['down'] if on == 'floor' else on
+    if f not in FACES: die('--on musi byt floor, nebo stena jako +X')
+    n = FACES[f][0]; d = edge(c)/2 + a.offset
+    def fn(fo, R, t, j):
+        X = ray_plane(j(P), fo, s['wh'], R, t, n, d); return [np.linalg.norm(X[i]-X[i+1]) for i in range(len(X)-1)]
+    val = fn(s['f'], cv2.Rodrigues(v['r'])[0], v['t'], lambda P: P); sd = mc(s, c, fn, a.click)
+    print(json.dumps(dict(kostka=c, rovina=f, posun_mm=a.offset, varovani=warn(v, s), useky=[dict(od=i+1, do=i+2, mm=round(float(x), 1), sigma_mm=round(float(e), 1)) for i, (x, e) in enumerate(zip(val, sd))]), ensure_ascii=False, indent=1))
+
+def cmd_height(a):
+    s = analyse(a.photo, a.f); c = pick(s, a.cube); v = s['cubes'][c]; f = a.down or v['down']; n = FACES[f][0]; B, T = pts(a.base), pts(a.top)
+    def fn(fo, R, t, j):
+        X = ray_plane(j(B), fo, s['wh'], R, t, n, edge(c)/2)[0]; C = -R.T @ t
+        D = R.T @ np.r_[(j(T)[0]-[(s['wh'][0]-1)/2, (s['wh'][1]-1)/2])/fo, 1.]; up = -n
+        A = np.c_[up, -D]; q = np.linalg.lstsq(A, C-X, rcond=None)[0]; return [q[0]]
+    val = fn(s['f'], cv2.Rodrigues(v['r'])[0], v['t'], lambda P: P)[0]
+    print(json.dumps(dict(kostka=c, dole=f, vyska_mm=round(float(val), 1), sigma_mm=round(float(mc(s, c, fn, a.click)[0]), 1), varovani=warn(v, s)), ensure_ascii=False, indent=1))
+
+def cmd_zoom(a):
+    img, _, _ = load(a.photo); h, w = img.shape[:2]; n = a.size; x0 = int(np.clip(a.x-n/2, 0, max(0, w-n))); y0 = int(np.clip(a.y-n/2, 0, max(0, h-n)))
+    c = img[y0:y0+n, x0:x0+n]; k = 1200/max(c.shape[:2]); o = cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC); st = next(q for q in (10, 20, 25, 50, 100, 200, 500, 1000) if n/q <= 12)
+    for ax, o0, m in ((0, x0, c.shape[1]), (1, y0, c.shape[0])):
+        for q in range(-(-o0//st)*st, o0+m, st):
+            z = int((q-o0+.5)*k); A, B = ((z, 0), (z, o.shape[0])) if ax == 0 else ((0, z), (o.shape[1], z))
+            l = o.copy(); cv2.line(l, A, B, (0, 255, 255), 1); o = cv2.addWeighted(l, .45, o, .55, 0)
+            at = (z+3, 16) if ax == 0 else (3, z-4)
+            cv2.putText(o, str(q), at, 0, .5, (0, 0, 0), 3); cv2.putText(o, str(q), at, 0, .5, (0, 255, 255), 1)
+    cv2.imwrite(a.o, o); print(f'{a.o}: x {x0}-{x0+c.shape[1]}, y {y0}-{y0+c.shape[0]}, cary po {st} px')
+
+# ---------- vice fotek ----------
+def obs_xy(o):
+    """[x, y] nebo dve primky [[x1,y1,x2,y2],[x1,y1,x2,y2]] -> prusecik"""
+    if np.ndim(o) == 1: return np.array(o, float)
+    (a, b, c, d), (e, f, g, h) = o; p = np.cross(np.cross([a, b, 1.], [c, d, 1.]), np.cross([e, f, 1.], [g, h, 1.]))
+    if abs(p[2]) < 1e-9: die('primky pro prusecik jsou rovnobezne')
+    return p[:2]/p[2]
+
+def T(R, t): A = np.eye(4); A[:3, :3] = R; A[:3, 3] = t; return A
+
+def align(down):
+    """otoceni kostky tak, aby stena `down` mirila k -Z sveta"""
+    n = -FACES[down][0]; x = FACES[down][1]; return np.stack([x, np.cross(n, x), n])
+
+def cmd_solve(a):
+    pj = json.load(open(a.project)); base = os.path.dirname(os.path.abspath(a.project)); free = set(pj.get('kostky_mimo_podlahu', [])); downs = pj.get('dole', {})
+    S = {}
+    for p in pj['fotky']: S[p] = analyse(os.path.join(base, p), pj.get('f_px'))
+    notes = [f'{p}: zadna kostka, fotka vynechana' for p, s in S.items() if not s['cubes']]; S = {p: s for p, s in S.items() if s['cubes']}
+    if not S: die('na zadne fotce neni kostka')
+    names = sorted({c for s in S.values() for c in s['cubes']})
+    for c in names:
+        vote = [s['cubes'][c]['down'] for s in S.values() if c in s['cubes']]; downs.setdefault(c, max(set(vote), key=vote.count))
+        if len(set(vote)) > 1: notes.append(f'{c}: fotky se neshodly, ktera stena je dole {sorted(set(vote))}, beru {downs[c]}')
+    floor = [c for c in names if c not in free]
+    if not floor: die('aspon jedna kostka musi stat na podlaze')
+    ref = max(floor, key=lambda c: sum(c in s['cubes'] for s in S.values()))
+    W = {ref: T(align(downs[ref]), [0, 0, edge(ref)/2])}; Cm = {}
+    q = lambda s, c: (len(s['cubes'][c]['faces']) > 1, s['cubes'][c]['px'])
+    while True:     # retezeni poloh pres spolecne kostky, nejlepsi spoj prvni
+        cand = [(q(s, c), 'f', p, c) for p, s in S.items() if p not in Cm for c in s['cubes'] if c in W] + \
+               [(q(S[p], c), 'c', p, c) for p in Cm for c in S[p]['cubes'] if c not in W]
+        if not cand: break
+        _, k, p, c = max(cand, key=lambda x: x[0]); v = S[p]['cubes'][c]; A = T(cv2.Rodrigues(v['r'])[0], v['t'])
+        if k == 'f': Cm[p] = A @ np.linalg.inv(W[c])
+        else: W[c] = np.linalg.inv(Cm[p]) @ A
+    lost = [p for p in S if p not in Cm]
+    if lost: notes.append(f'NEPROPOJENE FOTKY vynechany (nesdili kostku s ostatnimi): {lost}')
+    P = list(Cm); names = [c for c in names if c in W]; groups = sorted({S[p]['group'] for p in P}, key=str); gi = {g: i for i, g in enumerate(groups)}
+    f0 = [np.median([S[p]['f'] for p in P if S[p]['group'] == g]) for g in groups]
+    fsig = [.03 if any(S[p]['fsrc'] != 'HRUBY ODHAD' for p in P if S[p]['group'] == g) else .3 for g in groups]
+    # --- body: free | on:floor | above:A | wall:[A,B]
+    pd = pj.get('body', {}); ob = [(p, n, obs_xy(o)) for n, d in pd.items() for p, o in d['obs'].items() if p in Cm]
+    for n, d in pd.items():
+        for p in d['obs']:
+            if p not in pj['fotky']: die(f'bod {n}: fotka {p} neni v seznamu fotek')
+    kind = lambda n: 'floor' if pd[n].get('on') == 'floor' else 'above' if 'above' in pd[n] else 'wall' if 'wall' in pd[n] else 'free'
+    dim = dict(floor=2, above=1, wall=2, free=3); X = {}
+    def line(p, xy):
+        s = S[p]; A = np.linalg.inv(Cm[p]); d = A[:3, :3] @ np.r_[(xy-[(s['wh'][0]-1)/2, (s['wh'][1]-1)/2])/s['f'], 1.]; return A[:3, 3], d/np.linalg.norm(d)
+    par = {}
+    def init(n):
+        if n in par: return
+        k = kind(n); L = [line(p, xy) for p, m, xy in ob if m == n]
+        if not L: return
+        for m in ([pd[n]['above']] if k == 'above' else pd[n]['wall'] if k == 'wall' else []):
+            if m not in pd: die(f'bod {n} odkazuje na neznamy bod {m}')
+            init(m)
+            if m not in par: return
+        if k == 'floor':
+            r = [C-D*C[2]/D[2] for C, D in L if D[2] < -1e-3]
+            if r: par[n] = np.median(r, 0)[:2]
+        elif k == 'above':
+            b = where(pd[n]['above'], par); par[n] = np.array([np.median([(lambda q: q[0])(np.linalg.lstsq(np.c_[[0, 0, 1.], -D], C-[b[0], b[1], 0], rcond=None)[0]) for C, D in L])])
+        elif k == 'wall':
+            A, B = (where(m, par) for m in pd[n]['wall']); e = B[:2]-A[:2]; nn = np.array([-e[1], e[0], 0]); l = np.linalg.norm(e); r = []
+            for C, D in L: Y = C+D*((np.r_[A[:2], 0]-C) @ nn)/(D @ nn); r.append([(Y[:2]-A[:2]) @ e/l, Y[2]])
+            par[n] = np.median(r, 0)
+        elif len(L) >= 2:
+            M = sum(np.eye(3)-np.outer(D, D) for C, D in L); par[n] = np.linalg.lstsq(M, sum((np.eye(3)-np.outer(D, D)) @ C for C, D in L), rcond=None)[0]
+    def where(n, q):
+        k = kind(n)
+        if k == 'floor': return np.r_[q[n], 0.]
+        if k == 'above': return np.r_[where(pd[n]['above'], q)[:2], q[n][0]]
+        if k == 'wall':
+            A, B = (where(m, q) for m in pd[n]['wall']); e = B[:2]-A[:2]; return np.r_[A[:2]+e/np.linalg.norm(e)*q[n][0], q[n][1]]
+        return np.asarray(q[n])
+    for n in pd:
+        init(n)
+        if n not in par: notes.append(f'bod {n}: malo pozorovani (volny bod potrebuje 2 propojene fotky), vynechan')
+    ob = [o for o in ob if o[1] in par]; click = float(pj.get('presnost_odectu_px', 4))
+    # --- vektor parametru (delky v m)
+    cf = [c for c in names if c != ref]; x0 = [np.array(f0)*0, np.zeros(len(groups))]
+    for p in P: x0.append(np.r_[Ro.from_matrix(Cm[p][:3, :3]).as_rotvec(), Cm[p][:3, 3]/1000])
+    for c in cf:
+        if c in free: x0.append(np.r_[Ro.from_matrix(W[c][:3, :3]).as_rotvec(), W[c][:3, 3]/1000])
+        else: R = W[c][:3, :3] @ align(downs[c]).T; x0.append(np.r_[math.atan2(R[1, 0]-R[0, 1], R[0, 0]+R[1, 1]), W[c][:2, 3]/1000])
+    for n in par: x0.append(np.asarray(par[n])/1000)
+    ln = [len(q) for q in x0]; off = np.r_[0, np.cumsum(ln)]; x0 = np.concatenate(x0); G = len(groups); al = {c: align(downs[c]) for c in names}
+    def unpack(x):
+        s = [x[off[i]:off[i+1]] for i in range(len(ln))]; cam = {p: (Ro.from_rotvec(s[2+i][:3]).as_matrix(), s[2+i][3:]*1000) for i, p in enumerate(P)}; w = {ref: (W[ref][:3, :3], W[ref][:3, 3])}
+        for i, c in enumerate(cf):
+            q = s[2+len(P)+i]
+            w[c] = (Ro.from_rotvec(q[:3]).as_matrix(), q[3:]*1000) if c in free else (Ro.from_euler('z', q[0]).as_matrix() @ al[c], np.r_[q[1:]*1000, edge(c)/2])
+        return np.array(f0)*np.exp(s[0]), s[1], cam, w, {n: s[2+len(P)+len(cf)+i]*1000 for i, n in enumerate(par)}
+    def proj(f, k1, cam, p, Y):
+        R, t = cam[p]; q = Y @ R.T+t; z = np.where(q[:, 2] > 1, q[:, 2], 1); m = q[:, :2]/z[:, None]; g = gi[S[p]['group']]
+        return m*(1+k1[g]*(m**2).sum(1))[:, None]*f[g]+[(S[p]['wh'][0]-1)/2, (S[p]['wh'][1]-1)/2]
+    def resid(x):
+        f, k1, cam, w, pp = unpack(x); r = []
+        for p in P:
+            for c, v in S[p]['cubes'].items():
+                R, t = w[c]
+                for m in v['ms']: r.append(((proj(f, k1, cam, p, m['obj'] @ R.T+t)-m['img'])*m['w']/.4).ravel())
+        for p, n, xy in ob: r.append((proj(f, k1, cam, p, where(n, pp)[None])[0]-xy)/click)
+        return np.concatenate(r+[x[:G]/fsig, x[G:2*G]/.05])
+    s = least_squares(resid, x0, x_scale='jac', loss='soft_l1', f_scale=3, max_nfev=200)
+    f, k1, cam, w, pp = unpack(s.x); X = {n: where(n, pp) for n in par}; nc = sum(m['img'].size for p in P for v in S[p]['cubes'].values() for m in v['ms'])
+    raw = resid(s.x); cub = float(np.sqrt((raw[:nc]**2).mean())*.4*2**.5); scale = max(1., np.sqrt((raw[:nc]**2).mean()))
+    cov = np.linalg.pinv(s.jac.T @ s.jac)*scale**2
+    def sig(fn):
+        x = s.x; g = np.zeros(len(x)); b = fn(x)
+        for i in np.nonzero(np.arange(len(x)) >= off[2+len(P)+len(cf)])[0]: y = x.copy(); y[i] += 1e-5; g[i] = (fn(y)-b)/1e-5
+        return float(math.sqrt(max(0, g @ cov @ g)))
+    at = lambda x, n: where(n, unpack(x)[4]); r1 = lambda v: round(float(v), 1)
+    if not s.success: notes.append('vypocet nedobehl, vysledek neber')
+    if cub > 1.5: notes.append(f'chyba kostek {cub:.1f} px je velka: rozmazane fotky, pohnuta kostka nebo zkresleni objektivu')
+    for k, (p, n, xy) in enumerate(ob):
+        e = np.linalg.norm(raw[nc+2*k:nc+2*k+2])*click
+        if e > 4*click: notes.append(f'bod {n} na {p} nesedi o {e:.0f} px, zkontroluj odecet nebo zadanou vazbu')
+    D = []
+    for n1, n2 in pj.get('rozmery', []):
+        if n1 in X and n2 in X: D.append(dict(od=n1, do=n2, mm=r1(np.linalg.norm(X[n1]-X[n2])), sigma_mm=r1(sig(lambda x: np.linalg.norm(at(x, n1)-at(x, n2))))))
+        else: notes.append(f'rozmer {n1}-{n2}: bod nema polohu')
+    out = dict(soustava=f'podlaha Z=0, pocatek pod stredem {ref}, Z nahoru, mm', chyba_kostek_px=round(cub, 2), f_px=[r1(q) for q in f], k1=[round(float(q), 4) for q in k1], fotky=P,
+               kostky={c: dict(stred=[r1(q) for q in w[c][1]], dole=downs[c]) for c in names}, body={n: [r1(q) for q in v] for n, v in X.items()}, rozmery=D, upozorneni=notes)
+    room = pj.get('mistnost')
+    if room and all(n in X for n in room['obrys']):
+        O = np.array([X[n][:2] for n in room['obrys']]); N = np.roll(O, -1, 0); nm = room['obrys']
+        out['mistnost'] = dict(plocha_m2=round(abs(float((O[:, 0]*N[:, 1]-O[:, 1]*N[:, 0]).sum()))/2e6, 2), steny=[dict(od=nm[i], do=nm[(i+1) % len(nm)], mm=r1(np.linalg.norm(N[i]-O[i])),
+            sigma_mm=r1(sig(lambda x, i=i: np.linalg.norm(at(x, nm[i])[:2]-at(x, nm[(i+1) % len(nm)])[:2])))) for i in range(len(nm))])
+        if a.dxf: dxf(a.dxf, O, room.get('otvory', []), X); out['dxf'] = a.dxf
+    elif a.dxf: notes.append('DXF nevznikl: chybi mistnost.obrys nebo poloha nektereho rohu')
+    txt = json.dumps(out, ensure_ascii=False, indent=1); print(txt)
+    if a.o: open(a.o, 'w').write(txt)
+
+def dxf(path, O, openings, X):
+    e0 = O[1]-O[0]; th = -math.atan2(e0[1], e0[0]); R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]]); tr = lambda p: R @ (np.asarray(p)[:2]-O[0])
+    L = ['0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1009', '9', '$INSUNITS', '70', '4', '0', 'ENDSEC', '0', 'SECTION', '2', 'TABLES', '0', 'TABLE', '2', 'LAYER', '70', '4']
+    for n, c in (('STENY', 7), ('OKNA', 5), ('DVERE', 3), ('KOTY', 4)): L += ['0', 'LAYER', '2', n, '70', '0', '62', str(c), '6', 'CONTINUOUS']
+    L += ['0', 'ENDTAB', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES']
+    def seg(a, b, l): L.extend(['0', 'LINE', '8', l, '10', f'{a[0]:.1f}', '20', f'{a[1]:.1f}', '30', '0', '11', f'{b[0]:.1f}', '21', f'{b[1]:.1f}', '31', '0'])
+    def label(a, b, l, side=60):
+        m = (a+b)/2; d = b-a; g = math.degrees(math.atan2(d[1], d[0])); g = g-180 if g > 90 else g+180 if g <= -90 else g; k = m+np.array([-math.sin(math.radians(g)), math.cos(math.radians(g))])*side
+        L.extend(['0', 'TEXT', '8', l, '10', f'{k[0]:.1f}', '20', f'{k[1]:.1f}', '30', '0', '40', '90', '1', f'{np.linalg.norm(d):.0f}', '50', f'{g:.2f}'])
+    Q = [tr(o) for o in O]
+    for a, b in zip(Q, Q[1:]+Q[:1]): seg(a, b, 'STENY'); label(a, b, 'KOTY')
+    for o in openings:
+        if all(n in X for n in o['body']): a, b = (tr(X[n]) for n in o['body'][:2]); l = 'OKNA' if o.get('typ') == 'okno' else 'DVERE'; seg(a, b, l); label(a, b, l, -150)
+    open(path, 'w').write('\n'.join(L+['0', 'ENDSEC', '0', 'EOF'])+'\n')
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sp = ap.add_subparsers(dest='c', required=True)
+    p = sp.add_parser('detect'); p.add_argument('photos', nargs='+'); p.add_argument('--f', type=float)
+    p = sp.add_parser('zoom'); p.add_argument('photo'); p.add_argument('x', type=float); p.add_argument('y', type=float); p.add_argument('--size', type=int, default=400); p.add_argument('-o', default='zoom.png')
+    p = sp.add_parser('plane'); p.add_argument('photo'); p.add_argument('--on', default='floor'); p.add_argument('--pts', required=True); p.add_argument('--offset', type=float, default=0)
+    q = sp.add_parser('height'); q.add_argument('photo'); q.add_argument('--base', required=True); q.add_argument('--top', required=True)
+    for r in (p, q): r.add_argument("--cube"); r.add_argument('--down'); r.add_argument('--click', type=float, default=2); r.add_argument('--f', type=float)
+    p = sp.add_parser('solve'); p.add_argument('project'); p.add_argument('-o'); p.add_argument('--dxf')
+    a = ap.parse_args(); globals()['cmd_'+a.c](a)

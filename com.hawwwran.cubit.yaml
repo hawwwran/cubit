@@ -1,0 +1,30 @@
+# Flatpak manifest: builds this checkout. hwnhub's publish.sh uses it, and so can you:
+#
+#   flatpak run org.flatpak.Builder --user --install --force-clean build-dir com.hawwwran.cubit.yaml
+
+app-id: com.hawwwran.cubit
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: cubit
+# hwnhub publishes the branch "stable"; another one here would never see its updates.
+default-branch: stable
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Claude Code and the measuring tools run on the host, through flatpak-spawn. Photos come
+  # in through the file portal, and the app itself needs no network.
+  - --talk-name=org.freedesktop.Flatpak
+
+modules:
+  - name: cubit
+    buildsystem: meson
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - build-dir
+          - .flatpak-builder

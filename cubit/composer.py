@@ -1,0 +1,194 @@
+"""Where the user writes: a card with the photos waiting to be sent, the text and Send."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import List, Optional
+
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk
+
+from . import detect
+from .i18n import _
+from .projects import Project, photo_paths
+from .widgets import Photo, toast
+
+
+class Composer(Gtk.Box):
+    __gsignals__ = {
+        "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object)),
+        "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
+    }
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["composer"])
+        self.project: Optional[Project] = None
+        self._drafts: dict = {}   # project id -> (text, [relative paths])
+        self._running = False
+        self._copying = 0
+
+        self.strip = Gtk.Box(spacing=8, margin_top=5, margin_start=5, margin_end=5, margin_bottom=2)
+        self.strip_scroll = Gtk.ScrolledWindow(child=self.strip, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                               propagate_natural_height=True, visible=False)
+        self.append(self.strip_scroll)
+
+        row = Gtk.Box(spacing=4)
+        add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=_("Add photos"), valign=Gtk.Align.END, css_classes=["flat", "circular", "send"])
+        add.connect("clicked", self.choose)
+        row.append(add)
+
+        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=9, bottom_margin=8, left_margin=4, right_margin=4,
+                                 accepts_tab=False, hexpand=True)
+        self.text.update_property([Gtk.AccessibleProperty.LABEL], [_("Message")])
+        self.text.get_buffer().connect("changed", self._refresh)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._key)
+        self.text.add_controller(keys)
+        scroll = Gtk.ScrolledWindow(child=self.text, hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True,
+                                    max_content_height=180, valign=Gtk.Align.CENTER, hexpand=True)
+        self.hint = Gtk.Label(label=_("What do you need? Drop photos here too."), xalign=0, valign=Gtk.Align.CENTER, margin_start=5,
+                              css_classes=["hint"], can_target=False, ellipsize=3)
+        overlay = Gtk.Overlay(child=scroll, valign=Gtk.Align.CENTER)
+        overlay.add_overlay(self.hint)
+        row.append(overlay)
+
+        self.button = Gtk.Button(valign=Gtk.Align.END)
+        self.button.connect("clicked", self._clicked)
+        row.append(self.button)
+        self.append(row)
+        self._refresh()
+
+    # --- project
+    def show_project(self, project: Optional[Project], running: bool) -> None:
+        if self.project:
+            self._drafts[self.project.id] = (self.words(), self.photos())
+        self.project = project
+        text, photos = self._drafts.pop(project.id, ("", [])) if project else ("", [])
+        self._clear_photos()
+        self.text.get_buffer().set_text(text)
+        for relative in photos:
+            self._show_photo(relative)
+        self.set_running(running)
+
+    def set_running(self, running: bool) -> None:
+        self._running = running
+        self._refresh()
+
+    # --- contents
+    def words(self) -> str:
+        buffer = self.text.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
+
+    def set_words(self, text: str) -> None:
+        self.text.get_buffer().set_text(text)
+        self.text.grab_focus()
+
+    def photos(self) -> List[str]:
+        return [child.relative for child in self.strip]
+
+    def _clear_photos(self) -> None:
+        for child in list(self.strip):
+            self.strip.remove(child)
+        self.strip_scroll.set_visible(False)
+
+    def _show_photo(self, relative: str) -> None:
+        path = self.project.path / relative
+        photo = Photo(path, 76, self._remove)
+        photo.relative = relative
+        self.strip.append(photo)
+        self.strip_scroll.set_visible(True)
+        detect.cubes_in(path, photo.set_cubes)
+
+    def _remove(self, photo) -> None:
+        self.project.remove(photo.relative)
+        self.strip.remove(photo)
+        self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
+        self._refresh()
+
+    def add_files(self, paths: List[Path]) -> None:
+        photos, other = photo_paths(paths)
+        if other:
+            toast(self, _("Only photos can be added"))
+        if not photos or not self.project:
+            return
+        project = self.project
+        self._copying += 1
+        self._refresh()
+
+        def copy():
+            done, failed = [], []
+            for photo in photos:
+                try:
+                    done.append(project.add_photo(photo))
+                except OSError as error:
+                    failed.append(f"{photo.name}: {error.strerror or error}")
+            GLib.idle_add(copied, done, failed)
+
+        def copied(done, failed):
+            self._copying -= 1
+            if self.project is project:
+                for relative in done:
+                    self._show_photo(relative)
+            else:
+                text, waiting = self._drafts.get(project.id, ("", []))
+                self._drafts[project.id] = (text, waiting + done)
+            if failed:
+                toast(self, _("Could not add {name}").format(name=failed[0]))
+            self._refresh()
+            self.text.grab_focus()
+        threading.Thread(target=copy, daemon=True).start()
+
+    def choose(self, *_args) -> None:
+        kinds = Gtk.FileFilter(name=_("Photos"))
+        for kind in ("image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "image/tiff"):
+            kinds.add_mime_type(kind)
+        for ext in ("heic", "heif"):
+            kinds.add_suffix(ext)
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(kinds)
+        dialog = Gtk.FileDialog(title=_("Add photos"), filters=filters)
+
+        def chosen(source, result):
+            try:
+                files = source.open_multiple_finish(result)
+            except GLib.Error:
+                return
+            self.add_files([Path(f.get_path()) for f in files if f.get_path()])
+        dialog.open_multiple(self.get_root(), None, chosen)
+
+    # --- sending
+    def _refresh(self, *_args) -> None:
+        self.hint.set_visible(self.text.get_buffer().get_char_count() == 0)
+        if self._running:
+            self.button.set_icon_name("media-playback-stop-symbolic")
+            self.button.set_tooltip_text(_("Stop"))
+            self.button.set_css_classes(["circular", "send"])
+            self.button.set_sensitive(True)
+        else:
+            self.button.set_icon_name("go-up-symbolic")
+            self.button.set_tooltip_text(_("Send"))
+            self.button.set_css_classes(["circular", "suggested-action", "send"])
+            self.button.set_sensitive(self._can_send())
+
+    def _can_send(self) -> bool:
+        return bool(self.project and not self._running and not self._copying and (self.words() or self.photos()))
+
+    def _clicked(self, *_args) -> None:
+        if self._running:
+            self.emit("stop")
+        else:
+            self.submit()
+
+    def submit(self) -> None:
+        if not self._can_send():
+            return
+        text, photos = self.words(), self.photos()
+        self._clear_photos()
+        self.text.get_buffer().set_text("")
+        self.emit("send", text, photos)
+
+    def _key(self, _controller, key, _code, state) -> bool:
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK):
+            self.submit()
+            return True
+        return False

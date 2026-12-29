@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Cubit
+GenericName=Measuring from Photos
+GenericName[cs]=Měření z fotek
+Comment=Real dimensions, 3D models and plans from photos with a measuring cube
+Comment[cs]=Skutečné rozměry, 3D modely a plány z fotek s měřicí kostkou
+Exec=cubit
+Icon=com.hawwwran.cubit
+Terminal=false
+Categories=Graphics;Engineering;
+Keywords=measure;photo;3d;cad;plan;cube;
+Keywords[cs]=měření;fotky;3d;cad;půdorys;kostka;
+StartupNotify=true
+StartupWMClass=com.hawwwran.cubit

@@ -1,0 +1,288 @@
+"""The pieces a chat is made of: photos, result files, formatted text."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+from . import markup  # noqa: E402
+from .i18n import _  # noqa: E402
+from .projects import IMAGE_TYPES, MODEL_TYPES  # noqa: E402
+
+KINDS = {
+    ".stl": "3D model for printing", ".3mf": "3D model for printing", ".step": "3D model for CAD", ".stp": "3D model for CAD",
+    ".sc": "SolidCraft design", ".obj": "3D model", ".glb": "3D model", ".dxf": "CAD drawing", ".pdf": "Document",
+    ".csv": "Table", ".xlsx": "Table", ".md": "Notes", ".txt": "Notes", ".json": "Data",
+}
+
+
+def kind_of(path: Path) -> str:
+    ext = path.suffix.lower()
+    return _(KINDS.get(ext, "Picture" if ext in IMAGE_TYPES else "File"))
+
+
+def human_size(size: int) -> str:
+    for unit in ("B", "kB", "MB"):
+        if size < 1000:
+            return f"{size:.0f} {unit}" if unit != "MB" else f"{size:.1f} {unit}"
+        size /= 1000
+    return f"{size:.1f} GB"
+
+
+def load_texture(path: Path, size: int, done: Callable[[Optional[Gdk.Texture]], None]) -> None:
+    """Loads a picture scaled to `size` off the main thread; done(None) when it cannot be shown."""
+    def work():
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True).apply_embedded_orientation()
+        except GLib.Error:
+            pixbuf = None
+
+        def show():
+            done(Gdk.Texture.new_for_pixbuf(pixbuf) if pixbuf else None)
+        GLib.idle_add(show)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def clear(box: Gtk.Widget) -> None:
+    while child := box.get_first_child():
+        box.remove(child)
+
+
+class Photo(Gtk.Overlay):
+    """A square thumbnail, with what the cube detector found once it is known."""
+
+    def __init__(self, path: Path, size: int = 96, on_remove: Optional[Callable] = None):
+        super().__init__(css_classes=["photo"], overflow=Gtk.Overflow.HIDDEN, width_request=size, height_request=size,
+                         tooltip_text=path.name)
+        self.path = path
+        self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=size, height_request=size, can_shrink=True)
+        self.set_child(self.picture)
+        self.badge = Gtk.Label(css_classes=["badge"], halign=Gtk.Align.START, valign=Gtk.Align.END, visible=False)
+        self.add_overlay(self.badge)
+        if on_remove:
+            button = Gtk.Button(icon_name="window-close-symbolic", css_classes=["photo-remove"], halign=Gtk.Align.END,
+                                valign=Gtk.Align.START, tooltip_text=_("Remove"))
+            button.connect("clicked", lambda *_a: on_remove(self))
+            self.add_overlay(button)
+        else:
+            click = Gtk.GestureClick()
+            click.connect("released", lambda *_a: view_picture(self, path))
+            self.add_controller(click)
+            self.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+
+        def loaded(texture):
+            if texture:
+                self.picture.set_paintable(texture)
+            else:
+                self.set_child(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=32, opacity=.5))
+        load_texture(path, size * 2 if size < 200 else size, loaded)
+
+    def set_cubes(self, cubes: Optional[List[str]]) -> None:
+        """The cubes seen in the photo; None while that is not known."""
+        self.badge.set_visible(cubes is not None)
+        if cubes is None:
+            return
+        self.badge.set_label(" ".join(cubes) if cubes else _("No cube"))
+        self.badge.set_css_classes(["badge", "found" if cubes else "none"])
+        self.set_tooltip_text(self.path.name if cubes else
+                              _("No cube was found in this photo. It can only be used for looking, not for measuring."))
+
+
+def view_picture(widget: Gtk.Widget, path: Path) -> None:
+    picture = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True)
+    load_texture(path, 2200, lambda texture: texture and picture.set_paintable(texture))
+    view = Adw.ToolbarView(content=picture)
+    header = Adw.HeaderBar()
+    save = Gtk.Button(icon_name="folder-download-symbolic", tooltip_text=_("Save a copy"))
+    save.connect("clicked", lambda button: save_copy(button, path))
+    header.pack_start(save)
+    view.add_top_bar(header)
+    root = widget.get_root()
+    dialog = Adw.Dialog(title=path.name, child=view, content_width=max(480, int(root.get_width() * .86)),
+                        content_height=max(400, int(root.get_height() * .9)))
+    dialog.present(widget)
+
+
+def toast(widget: Gtk.Widget, text: str) -> None:
+    root = widget.get_root()
+    window = root if hasattr(root, "toast") else getattr(root, "get_transient_for", lambda: None)()
+    if window and hasattr(window, "toast"):
+        window.toast(text)
+
+
+def save_copy(widget: Gtk.Widget, path: Path) -> None:
+    dialog = Gtk.FileDialog(initial_name=path.name, title=_("Save a copy"))
+    downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+    if downloads and os.path.isdir(downloads):
+        dialog.set_initial_folder(Gio.File.new_for_path(downloads))
+
+    def chosen(source, result):
+        try:
+            target = source.save_finish(result)
+        except GLib.Error:
+            return  # closed
+        try:
+            shutil.copyfile(path, target.get_path())
+        except (OSError, TypeError) as error:
+            toast(widget, _("Could not save: {error}").format(error=error))
+        else:
+            toast(widget, _("Saved as {name}").format(name=target.get_basename()))
+    dialog.save(widget.get_root(), None, chosen)
+
+
+def open_file(widget: Gtk.Widget, path: Path) -> None:
+    def opened(launcher, result):
+        try:
+            launcher.launch_finish(result)
+        except GLib.Error as error:
+            if not error.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
+                toast(widget, _("No application can open this file. Save a copy and open it yourself."))
+    Gtk.FileLauncher.new(Gio.File.new_for_path(str(path))).launch(widget.get_root(), None, opened)
+
+
+class Scaled(Gtk.Widget):
+    """A picture that keeps its shape: at most `limit` in size, narrower when there is less room."""
+
+    def __init__(self, texture: Gdk.Texture, limit: tuple):
+        super().__init__()
+        self.texture = texture
+        self.ratio = texture.get_height() / texture.get_width()
+        self.width = int(min(limit[0], limit[1] / self.ratio, texture.get_width()))
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return min(120, self.width), self.width, -1, -1
+        height = int((min(for_size, self.width) if for_size > 0 else self.width) * self.ratio)
+        return height, height, -1, -1
+
+    def do_snapshot(self, snapshot):
+        self.texture.snapshot(snapshot, self.get_width(), self.get_height())
+
+
+class PhotoGrid(Gtk.LayoutManager):
+    """Photos in rows of two to four, 4:3, the rows set to the right."""
+    GAP, LEAST, MOST = 8, 112, 168
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _cells(self, count, width):
+        columns = min(count, 4, max(1, (width + self.GAP) // (130 + self.GAP)))
+        columns = max(columns, min(count, 2))
+        cell = max(self.LEAST, min(self.MOST, (width - self.GAP * (columns - 1)) // columns))
+        return columns, cell, max(self.LEAST, cell * 3 // 4)
+
+    def do_measure(self, widget, orientation, for_size):
+        count = len(list(widget))
+        wide = lambda n, cell: n * cell + (n - 1) * self.GAP  # noqa: E731
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return wide(min(count, 2), self.LEAST), wide(min(count, 4), self.MOST), -1, -1
+        columns, _cell, high = self._cells(count, for_size if for_size > 0 else 10000)
+        return (total := wide(-(-count // columns), high)), total, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        children = list(widget)
+        columns, cell, high = self._cells(len(children), width)
+        for i, child in enumerate(children):
+            row = children[i - i % columns:][:columns]
+            place = Gdk.Rectangle()
+            place.width, place.height = cell, high
+            place.x = width - len(row) * cell - (len(row) - 1) * self.GAP + (i % columns) * (cell + self.GAP)
+            place.y = (i // columns) * (high + self.GAP)
+            child.measure(Gtk.Orientation.HORIZONTAL, -1)  # GTK wants to be asked before it is told
+            child.size_allocate(place, -1)
+
+
+class Preview(Gtk.Button):
+    """A picture among the results, as wide as it needs to be; a click enlarges it."""
+
+    def __init__(self, path: Path):
+        super().__init__(css_classes=["preview", "flat"], halign=Gtk.Align.START, overflow=Gtk.Overflow.HIDDEN,
+                         tooltip_text=_("Click to enlarge"))
+        self.connect("clicked", lambda *_a: view_picture(self, path))
+
+        def loaded(texture):
+            if texture:
+                self.set_child(Scaled(texture, (520, 460)))
+            else:
+                self.set_visible(False)
+        load_texture(path, 1100, loaded)
+
+
+class FileCard(Gtk.Box):
+    def __init__(self, path: Path):
+        super().__init__(spacing=12, css_classes=["file"])
+        ext = path.suffix.lower()
+        icon = "cubit-model-symbolic" if ext in MODEL_TYPES and ext != ".dxf" else "cubit-plan-symbolic" if ext == ".dxf" else "text-x-generic-symbolic"
+        self.append(Gtk.Image(icon_name=icon, pixel_size=20, css_classes=["kind"], valign=Gtk.Align.CENTER))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        text.append(Gtk.Label(label=path.name, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["heading"]))
+        size = path.stat().st_size if path.exists() else 0
+        text.append(Gtk.Label(label=f"{kind_of(path)} · {human_size(size)}", xalign=0, css_classes=["caption", "dim-label"]))
+        self.append(text)
+        for name, tip, action in (("document-open-symbolic", _("Open"), open_file), ("folder-download-symbolic", _("Save a copy"), save_copy)):
+            button = Gtk.Button(icon_name=name, tooltip_text=tip, valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
+            button.connect("clicked", lambda b, a=action: a(b, path))
+            self.append(button)
+
+
+class RichText(Gtk.Box):
+    """Markdown laid out as labels, code and tables; set_text can be called as it grows."""
+
+    def __init__(self, text: str = ""):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self._blocks: List = []
+        self.set_text(text)
+
+    def set_text(self, text: str) -> None:
+        blocks = markup.parse(text)
+        same = 0
+        while same < min(len(blocks), len(self._blocks)) and blocks[same] == self._blocks[same]:
+            same += 1
+        children = list(self)
+        if same == len(blocks) - 1 and len(children) == len(blocks) and blocks[-1][0] == "text" == self._blocks[-1][0]:
+            children[-1].set_markup(self._valid(blocks[-1][1]))
+        else:
+            for child in children[same:]:
+                self.remove(child)
+            for block in blocks[same:]:
+                self.append(self._widget(block))
+        self._blocks = blocks
+
+    @staticmethod
+    def _valid(text: str) -> str:
+        try:
+            Pango.parse_markup(text, -1, "\0")
+            return text
+        except GLib.Error:
+            return GLib.markup_escape_text(text)
+
+    def _label(self, text: str, **more) -> Gtk.Label:
+        label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, focusable=False, **more)
+        label.set_markup(self._valid(text))
+        return label
+
+    def _widget(self, block) -> Gtk.Widget:
+        kind, content = block
+        if kind == "text":
+            return self._label(content, css_classes=["body-text"])
+        if kind == "code":
+            label = Gtk.Label(label=content, xalign=0, selectable=True, focusable=False, css_classes=["code"])
+            return Gtk.ScrolledWindow(child=label, vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        grid = Gtk.Grid(css_classes=["table"], halign=Gtk.Align.START, overflow=Gtk.Overflow.HIDDEN)
+        for y, row in enumerate(content):
+            for x, cell in enumerate(row):
+                grid.attach(self._label(cell, hexpand=True, css_classes=["head"] if y == 0 else ["line"]), x, y, 1, 1)
+        return grid

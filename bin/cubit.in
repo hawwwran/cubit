@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+export PYTHONPATH="@PURELIB@${PYTHONPATH:+:$PYTHONPATH}"
+exec @PYTHON@ -m cubit "$@"

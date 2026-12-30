@@ -88,7 +88,7 @@ class Zero:
             corners = [*cube.corners(0.), *cube.corners(cube.edge)]
             if not all(map(look.ahead, corners)):
                 continue
-            if _inside([look.project(corner) for corner in corners], x, y):
+            if inside([look.project(corner) for corner in corners], x, y):
                 hit.append((math.dist(cube.base, look.eye), name))
         return min(hit)[1] if hit else ""
 
@@ -103,7 +103,7 @@ def _round(corners: Sequence[Vector]) -> List[Line]:
     return [Line(a, b) for a, b in zip(corners, (*corners[1:], corners[0]))]
 
 
-def _inside(places: Sequence[Tuple[float, float]], x: float, y: float) -> bool:
+def inside(places: Sequence[Tuple[float, float]], x: float, y: float) -> bool:
     """Whether the hull of the places holds the point: then they lie all around it."""
     ways = sorted(math.atan2(py - y, px - x) for px, py in places)
     return max(b - a for a, b in zip(ways, (*ways[1:], ways[0] + math.tau))) <= math.pi

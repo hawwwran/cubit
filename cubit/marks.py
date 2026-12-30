@@ -23,6 +23,7 @@ class Mark(NamedTuple):
     at: Optional[Vector]  # of the text; None for the middle of the line
     strong: Optional[bool] = True  # None for a thin line
     quiet: bool = False  # something else to choose, not what is chosen
+    owner: object = None  # what it shows, for whoever finds its label
 
 
 def rgba(color: Tuple[float, ...]) -> Gdk.RGBA:
@@ -54,6 +55,10 @@ def _level(shape: Shape) -> Vector:
     return shape.center
 
 
+def covers(box: Tuple[float, float, float, float], x: float, y: float) -> bool:
+    return box[0] <= x <= box[0] + box[2] and box[1] <= y <= box[1] + box[3]
+
+
 class Sheet:
     """Stands in for a Look when the places are already where they are drawn: (x, y, 0) in pixels of the widget."""
     @staticmethod
@@ -81,9 +86,13 @@ class Marks(Gtk.Widget):
         self.look, self.marks, self.handle = look, marks, handle
         self.queue_draw()
 
+    def label_at(self, x: float, y: float) -> Optional[Tuple[Tuple[float, float, float, float], Mark]]:
+        """The label drawn there: x, y, width, height, and its mark."""
+        return next((label for label in self._labels if covers(label[0], x, y)), None)
+
     def labelled(self, x: float, y: float) -> Optional[Mark]:
-        """The mark whose label is drawn there."""
-        return next((mark for (left, top, wide, high), mark in self._labels if left <= x <= left + wide and top <= y <= top + high), None)
+        label = self.label_at(x, y)
+        return label and label[1]
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
         if not self.look:
@@ -115,7 +124,7 @@ class Marks(Gtk.Widget):
         elif isinstance(shape, Tube) and shape.whole:
             self._line(snapshot, _ring(_level(shape), shape.axis, shape.radius), width)
         elif isinstance(shape, Point) and self.look.ahead(shape.at):
-            self._dot(snapshot, self.look.project(shape.at), 5)
+            self._dot(snapshot, self.look.project(shape.at), 5, colors)
 
     def _line(self, snapshot: Gtk.Snapshot, points: Sequence[Vector], width: float, colors=(COLOR, HALO)) -> None:
         path = Gsk.PathBuilder()
@@ -130,8 +139,8 @@ class Marks(Gtk.Widget):
             stroke.set_line_join(Gsk.LineJoin.ROUND)
             snapshot.append_stroke(path, stroke, rgba(color))
 
-    def _dot(self, snapshot: Gtk.Snapshot, place: Tuple[float, float], radius: float) -> None:
-        for size, color in ((radius + 1.5, HALO), (radius, COLOR)):
+    def _dot(self, snapshot: Gtk.Snapshot, place: Tuple[float, float], radius: float, colors=(COLOR, HALO)) -> None:
+        for size, color in ((radius + 1.5, colors[1]), (radius, colors[0])):
             path = Gsk.PathBuilder()
             path.add_circle(Graphene.Point().init(*place), size)
             snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, rgba(color))

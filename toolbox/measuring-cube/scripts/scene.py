@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Distances between any places that two or more photos of a scene show.
+"""Measures between places that the photos of a scene show.
   scene.py PHOTO... [--keep FILE]
-Works out where the photos were taken from (FILE keeps it for the next time) and prints a line about them:
-  {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cube stood elsewhere}, by their order in the command
-Then every line of the input is answered with a line, in pixels of the photos after their EXIF rotation and in mm:
-  {"find": [photo, x, y]}   -> {"sure": bool, "seen": [{"photo", "line": where it must be there, "spot": where it was found or null}]}
-  {"ends": [[[photo, x, y, sigma], ...], ...]}, each end as it is seen in two or more photos
-                            -> {"spots": by end, for each photo or null, "off": px by end, "size", "give": 2 sigma}
+Works out where the photos were taken from (FILE keeps it for the next time) and prints a line about them.
+Photos go by their order in the command, places by pixels after the EXIF rotation, sizes in mm and degrees:
+  {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cube stood elsewhere, "doubtful": see cube.py,
+   "cubes": {photo: {cube: {"sides": {side: its corners}, "front": the sides seen}}, the nearest cube first}, "surface": [cube, side] that the lowest cube stands on}
+Then every line of the input is answered with a line:
+  {"find": [photo, x, y], "on": [cube, side] or null}
+      -> {"sure": bool, "seen": [{"photo", "line": where it must be there, "spot": where it was found or null}],
+          "apart": whether it clearly is not in the plane of that side}
+  {"measure": "distance", "height" or "angle", "ends": [{"seen": [[photo, x, y, sigma], ...], "on": [cube, side] or null}, ...]}
+      A place is known from two photos, or from one and the plane it lies in. The second end of a height is only
+      what is seen right above the first one; the middle one of an angle is its corner. Ends may be missing yet.
+      -> {"spots": by end, for each photo, "off": px by end, "guide": by photo, where the top of a height can be, "value", "give": 2 sigma}
+  {"grid": [photo, cube, side]} -> {"lines": squares of 100 mm in the plane of that side}
 The cube gives the first guess and the scale. What the photos share besides the cube then sets the
 cameras more exactly: a cube is small, so the cameras it gives are a few degrees off far away from it."""
 import argparse, hashlib, itertools, json, os, sys
@@ -14,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np, cv2
 import cube as C
 
-VERSION = 1
+VERSION = 2
 SWAY = 40.              # pixels the middle of a photo moves about: the phone shifts its lens to steady the picture
 SPREAD = 1.5            # the cameras are off by more than their fit says: sizes known beforehand asked for this much
 SAMPLES = 24            # sets of cameras that would fit the photos about as well
@@ -186,7 +193,7 @@ def adjust(cam, tr, seen, cubes, fsig, rounds=25):
             lam *= 8
             if lam > 1e6: break
     S, _, _ = reduce(*parts[:5], 0.); cov = np.linalg.pinv(S, hermitian=True)
-    rng = np.random.default_rng(0); L = np.linalg.cholesky(cov + 1e-12*np.trace(cov)/size*np.eye(size)); others = [moved(cam, X, Q, SPREAD*(L @ rng.normal(size=size)), 0*X)[0] for _ in range(SAMPLES)]
+    rng = np.random.default_rng(0); L = np.linalg.cholesky(cov + 1e-12*np.trace(cov)/size*np.eye(size)); others = [moved(cam, X, Q, SPREAD*(L @ rng.normal(size=size)), 0*X)[::2] for _ in range(SAMPLES)]
     return cam, X, Q, others
 
 
@@ -196,7 +203,7 @@ def examined(path):
     except (OSError, SystemExit) as e: print(f'{path}: {e}', file=sys.stderr); return dict(cubes={})
 
 def solve(paths, say=lambda *_a: None):
-    """-> (the usable photos, those where the cube had been moved, cameras, others that would do as well, places) or None"""
+    """-> what Scene is made of, or None"""
     with ThreadPoolExecutor(4) as ex: S = dict(enumerate(ex.map(examined, paths)))
     S = {i: s for i, s in S.items() if s['cubes']}
     if not S: return None
@@ -216,7 +223,9 @@ def solve(paths, say=lambda *_a: None):
     if out:
         F = [f for n, f in enumerate(F) if n not in out]; out = {at[n] for n in out}; S = {i: s for i, s in S.items() if i not in out}; W, Cm = C.chain(S, ref, down); again = sorted(Cm); F = [f for i, f in zip([i for i in at if i not in out], F) if i in Cm]; at = again; cam, fsig = first_cameras(S, Cm, at)
     cubes = {c: (A[:3, :3], A[:3, 3]) for c, A in W.items()}; seen = [(n, c, np.concatenate([m['obj'] for m in v['ms']]), np.concatenate([m['img'] for m in v['ms']]), 1.) for n, i in enumerate(at) for c, v in S[i]['cubes'].items() if c in W]
-    if len(at) < 2: cam, X, _, others = adjust(cam, [], seen, cubes, fsig); return at, sorted(out), cam, others, X
+    about = dict(at=at, moved=sorted(out), down={c: next(v['down'] for s in S.values() for q, v in s['cubes'].items() if q == c) if c != ref else down for c in cubes},
+                 shown={i: [c for c in S[i]['cubes'] if c in cubes] for i in at}, doubtful=at if len(at) < 2 and all(C.doubtful(v) for v in S[at[0]]['cubes'].values()) else [])
+    if len(at) < 2: cam, X, cubes, others = adjust(cam, [], seen, cubes, fsig); return dict(about, cam=cam, cubes=cubes, others=others, X=X)
     pairs = neighbours(cam, np.mean([t for _, t in cubes.values()], axis=0)); near = {}
     for tol in (30., 8., 4.):
         def match(p):
@@ -226,7 +235,7 @@ def solve(paths, say=lambda *_a: None):
             return matches(cam, F, *p, tol, found)
         with ThreadPoolExecutor(4) as ex: M = dict(zip(pairs, ex.map(match, pairs)))
         tr = tracks(M, F, cam, tol); cam, X, cubes, others = adjust(cam, tr, seen, cubes, fsig); say(tol, {k: len(m[0]) for k, m in M.items()}, len(tr), 'f', cam.f.round(), 'k', cam.k.round(4))
-    return at, sorted(out), cam, others, X
+    return dict(about, cam=cam, cubes=cubes, others=others, X=X)
 
 def neighbours(cam, middle, most=6):
     """pairs of photos to compare: every photo with those taken from the nearest directions"""
@@ -293,10 +302,12 @@ def candidates(cam, pics, i, x, j, near=12.):
     return out
 
 # --- answers
+REACH = 3000.           # mm; the plane of a side is not known exactly further from its cube, and what is seen there is hardly in it
 READ = 2.               # px, how exactly a place is found
 class Scene:
-    def __init__(self, paths, at, moved, cam, others, X):
-        self.at, self.moved, self.cam, self.others, self.X = at, moved, cam, others, X; self.pics = Pictures([paths[i] for i in at]); self.pool = ThreadPoolExecutor(min(8, os.cpu_count() or 2))
+    def __init__(self, paths, at, moved, cam, cubes, others, X, down, shown, doubtful):
+        """`others`: cameras and cubes that would fit the photos about as well"""
+        self.at, self.moved, self.cam, self.cubes, self.others, self.X, self.down, self.shown, self.doubtful = at, moved, cam, cubes, others, X, down, shown, doubtful; self.pics = Pictures([paths[i] for i in at]); self.pool = ThreadPoolExecutor(min(8, os.cpu_count() or 2))
 
     def ways(self, i, x):
         """the other photos, the best to look at first, with the line on which the place must be"""
@@ -313,10 +324,49 @@ class Scene:
             k = np.flatnonzero(ok); line = p[k[0]:k[-1]+1]; line = line[np.isfinite(line).all(1)]; out.append((float(np.exp(-((angle-30)/30)**2)+.7*there), j, line))
         return sorted(out, key=lambda q: -q[0])
 
-    def find(self, i, x):
+    # the sides of the cubes
+    @staticmethod
+    def side(cubes, name, side):
+        """the middle of a side, its normal and the two ways along it"""
+        R, t = cubes[name]; n, u, v = (R @ a for a in C.FACES[side]); return t+n*C.edge(name)/2, n, u, v
+
+    def about(self):
+        def one(n, name):
+            sides, front = {}, []
+            for s in C.FACES:
+                m, w, u, v = self.side(self.cubes, name, s); h = C.edge(name)/2; p, _ = self.cam.pixel(n, m+h*np.array([u+v, v-u, -u-v, u-v]))
+                if np.isfinite(p).all(): sides[s] = p.round(1).tolist()
+                if s in sides and (self.cam.eye(n)-m) @ w > 0: front.append(s)
+            return dict(sides=sides, front=front)
+        low = {c: self.side(self.cubes, c, s)[0][2] for c, s in self.down.items()}; name = next(c for c in low if low[c] < min(low.values())+20)
+        return dict(photos=self.at, sizes=self.cam.wh.tolist(), moved=self.moved, doubtful=self.doubtful, surface=[name, self.down[name]],
+                    cubes={i: {c: one(n, c) for c in sorted(self.shown[i], key=lambda c: np.linalg.norm(self.cubes[c][1]-self.cam.eye(n)))} for n, i in enumerate(self.at)})
+
+    def grid(self, i, name, side, reach=6, step=100.):
+        n = self.at.index(i); m, _, u, v = self.side(self.cubes, name, side); a = np.arange(-reach, reach+1)*step; out = []
+        for one, two in ((u, v), (v, u)):
+            for k in a:
+                p, z = self.cam.pixel(n, m + k*one + np.linspace(a[0], a[-1], 49)[:, None]*two); run = []
+                for q, d in zip(p, z):
+                    if d > 60 and np.isfinite(q).all() and (np.abs(q-self.cam.wh[n]/2) < 1.5*self.cam.wh[n]).all(): run.append(q.round(1).tolist()); continue
+                    if len(run) > 1: out.append(run)
+                    run = []
+                if len(run) > 1: out.append(run)
+        return dict(lines=out)
+
+    def find(self, i, x, on=None):
         i, x = self.at.index(i), np.array(x, float); ways = self.ways(i, x); hits = []
         for (_, j, _), got in zip(ways, self.pool.map(lambda w: candidates(self.cam, self.pics, i, x, w[1]), ways[:6])): hits += [(j, *h) for h in got]
-        sure, spots = self.agreed(i, x, [w[1] for w in ways], hits); return dict(sure=sure, seen=[dict(photo=self.at[j], line=line.round(1).tolist(), spot=spots.get(j)) for _, j, line in ways])
+        sure, spots = self.agreed(i, x, [w[1] for w in ways], hits); return dict(sure=sure, seen=[dict(photo=self.at[j], line=line.round(1).tolist(), spot=spots.get(j)) for _, j, line in ways],
+                                                                                   apart=bool(on) and self.apart(i, x, spots if sure else {}, on))
+
+    def apart(self, i, x, spots, on):
+        """whether other photos say that what is seen at x is not in the plane of that side, or all that is known around it is well in front of the plane or behind it"""
+        assumed = self.meet(self.cam, self.cubes, i, x, on); e = self.cam.eye(i); away = np.linalg.norm(assumed-e); give = max(30., .05*away)
+        if spots: return bool(np.linalg.norm(self.place(self.cam, [(i, x, READ)] + [(j, np.array(p), READ) for j, p in spots.items()])-assumed) > give)
+        if not len(self.X): return False
+        p, z = self.cam.pixel(i, self.X); near = np.nan_to_num(np.linalg.norm(p-x, axis=1), nan=1e9); k = np.argsort(near)[:5]; k = k[near[k] < .05*self.cam.wh[i].max()]; d = np.linalg.norm(self.X[k]-e, axis=1)-away
+        return len(k) >= 3 and bool((d < -2*give).all() or (d > 2*give).all())
 
     def agreed(self, i, x, photos, hits):
         """What the windows and photos agree on. Sure only when nothing else comes close: beside an edge
@@ -350,15 +400,61 @@ class Scene:
             X = np.linalg.solve(M, v); M, v = np.zeros((3, 3)), np.zeros(3)
         return X
 
-    def ends(self, ends):
-        ends = [[(self.at.index(i), np.array([x, y], float), max(s, READ)) for i, x, y, s in end] for end in ends]; P = [self.place(self.cam, end) for end in ends]; out = dict(spots=[], off=[])
+    @classmethod
+    def meet(cls, cam, cubes, i, x, on):
+        """where the ray through x meets the plane of a side"""
+        m, n, _, _ = cls.side(cubes, *on); D = cam.rays(i, x[None])[0]; D = D/np.linalg.norm(D); e = cam.eye(i); slope = D @ n
+        if abs(slope) < .01 or (m-e) @ n/slope < 10: raise ValueError('the plane is not seen there')
+        X = e + (m-e) @ n/slope*D
+        if np.linalg.norm(X-m) > REACH: raise ValueError('too far from the cube')
+        return X
+
+    @staticmethod
+    def over(cam, i, x, foot, way):
+        """how far from the foot along `way` is what is seen at x"""
+        D = cam.rays(i, x[None])[0]; D = D/np.linalg.norm(D); e = cam.eye(i); c = D @ way; w = foot-e
+        if 1-c*c < 1e-4 or (w @ D-(w @ way)*c)/(1-c*c) < 10: raise ValueError('nothing is over the foot there')
+        return (c*(w @ D)-w @ way)/(1-c*c)
+
+    def way(self, cam, cubes, ends):
+        """up, or away from the side on which the foot is"""
+        i, on = ends[0]['seen'][0][0], ends[0]['on']
+        if not on: return np.array([0, 0, 1.])
+        m, n, _, _ = self.side(cubes, *on); return n if (cam.eye(i)-m) @ n > 0 else -n
+
+    def places(self, kind, cam, cubes, ends, noise=lambda s: 0.):
+        out = []
+        for n, end in enumerate(ends):
+            seen = [(i, x+noise(s), s) for i, x, s in end['seen']]
+            if kind == 'height' and n: way = self.way(cam, cubes, ends); out.append(out[0] + self.over(cam, *seen[0][:2], out[0], way)*way)
+            elif end['on'] and len(seen) == 1: out.append(self.meet(cam, cubes, *seen[0][:2], end['on']))
+            else: out.append(self.place(cam, seen))
+        return out
+
+    @staticmethod
+    def value(kind, P):
+        if kind != 'angle': return float(np.linalg.norm(P[0]-P[1]))
+        a, b = P[0]-P[1], P[2]-P[1]; return float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b)), a @ b)))
+
+    def measure(self, kind, ends):
+        ends = [dict(on=end.get('on'), seen=[(self.at.index(i), np.array([x, y], float), max(s, READ)) for i, x, y, s in end['seen']]) for end in ends]; P = self.places(kind, self.cam, self.cubes, ends); out = dict(spots=[], off=[], guide={})
+        def shown(X): return {self.at[j]: q[0].round(1).tolist() for j in range(len(self.at)) for q, z in [self.cam.pixel(j, X[None])] if z[0] > 1 and (q[0] >= 0).all() and (q[0] < self.cam.wh[j]).all()}
         for X, end in zip(P, ends):
-            p = [self.cam.pixel(j, X[None]) for j in range(len(self.at))]; out['off'].append(round(float(max(np.nan_to_num(np.linalg.norm(p[i][0][0]-x), nan=1e4) for i, x, _ in end)), 1))
-            out['spots'].append({self.at[j]: q[0].round(1).tolist() for j, (q, z) in enumerate(p) if z[0] > 1 and (q[0] >= 0).all() and (q[0] < self.cam.wh[j]).all()})
-        if len(P) == 2:
-            ends = [[(i, x, max(s, off/2)) for i, x, s in end] for end, off in zip(ends, out['off'])]     # rays that miss each other were not read that exactly
-            rng = np.random.default_rng(0); tried = [float(np.linalg.norm(np.subtract(*[self.place(c, [(i, x+rng.normal(0, s, 2), s) for i, x, s in end]) for end in ends]))) for c in self.others for _ in range(3)]
-            size = float(np.linalg.norm(P[0]-P[1])); out.update(size=round(size, 2), give=round(2*max(float(np.std(tried)), .002*size), 2))
+            off = [np.linalg.norm(self.cam.pixel(i, X[None])[0][0]-x) for i, x, _ in end['seen']]; out['off'].append(round(float(np.nan_to_num(max(off), nan=1e4)), 1)); out['spots'].append(shown(X))
+        if kind == 'height':
+            line = P[0] + np.linspace(0, 3000, 61)[:, None]*self.way(self.cam, self.cubes, ends)
+            for j in range(len(self.at)):
+                p, z = self.cam.pixel(j, line); ok = (z > 60) & np.isfinite(p).all(1) & (p > -500).all(1) & (p < self.cam.wh[j]+500).all(1); n = len(ok) if ok.all() else int(ok.argmin())
+                if n > 1: out['guide'][self.at[j]] = p[:n].round(1).tolist()
+        if len(P) == (3 if kind == 'angle' else 2):
+            rough = [dict(end, seen=[(i, x, max(s, off/2)) for i, x, s in end['seen']]) for end, off in zip(ends, out['off'])]     # rays that miss each other were not read that exactly
+            if kind == 'height': rough[1] = ends[1]
+            rng = np.random.default_rng(0); tried = []; value = self.value(kind, P)
+            for cam, cubes in self.others*3:
+                try: tried.append(self.value(kind, self.places(kind, cam, cubes, rough, lambda s: rng.normal(0, s, 2))))
+                except ValueError: pass
+            sure = len(tried) > 2*len(self.others)      # else it is at the edge of what can be seen at all
+            out.update(value=round(value, 2), give=round(2*max(float(np.sqrt(np.mean(np.square(np.array(tried)-value)))), .2 if kind == 'angle' else .002*value), 2) if sure else None)
         return out
 
 
@@ -368,30 +464,31 @@ def digest(paths):
         with open(p, 'rb') as f: h.update(hashlib.sha256(f.read()).digest())
     return h.hexdigest()
 
-def packed(c): return {k: getattr(c, k).tolist() for k in ('R', 't', 'f', 'k', 'lens', 'mids', 'wh')}
-def unpacked(d): return Cameras(**d)
+def packed(cam, cubes): return dict({k: getattr(cam, k).tolist() for k in ('R', 't', 'f', 'k', 'lens', 'mids', 'wh')}, cubes={c: [R.tolist(), t.tolist()] for c, (R, t) in cubes.items()})
+def unpacked(d): return Cameras(**{k: v for k, v in d.items() if k != 'cubes'}), {c: (np.array(R), np.array(t)) for c, (R, t) in d['cubes'].items()}
 
 def opened(paths, keep):
     key = digest(paths)
     try:
         with open(keep) as f: d = json.load(f)
-        if d['key'] == key: return d['at'], d['moved'], unpacked(d['cam']), [unpacked(o) for o in d['others']], np.array(d['X']).reshape(-1, 3)
-    except (OSError, ValueError, KeyError, TypeError): pass
+        if d.pop('key') == key:
+            cam, cubes = unpacked(d.pop('first')); return dict(d, cam=cam, cubes=cubes, others=[unpacked(o) for o in d['others']], X=np.array(d['X']).reshape(-1, 3), shown={int(i): c for i, c in d['shown'].items()})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
     s = solve(paths)
     if s and keep:
         os.makedirs(os.path.dirname(os.path.abspath(keep)), exist_ok=True); part = f'{keep}.{os.getpid()}'
-        with open(part, 'w') as f: json.dump(dict(key=key, at=s[0], moved=s[1], cam=packed(s[2]), others=[packed(o) for o in s[3]], X=s[4].round(1).tolist()), f)
+        with open(part, 'w') as f: json.dump(dict({k: s[k] for k in ('at', 'moved', 'down', 'shown', 'doubtful')}, key=key, first=packed(s['cam'], s['cubes']), others=[packed(*o) for o in s['others']], X=s['X'].round(1).tolist()), f)
         os.replace(part, keep)
     return s
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); a.add_argument('photos', nargs='+'); a.add_argument('--keep', default=''); a = a.parse_args(); s = opened(a.photos, a.keep)
-    say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True); say(dict(photos=s[0], sizes=s[2].wh.tolist(), moved=s[1]) if s else dict(photos=[], sizes=[], moved=[]))
-    if not s: return
-    scene = Scene(a.photos, *s); cv2.setNumThreads(1)
+    say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
+    if not s: say(dict(photos=[], sizes=[], moved=[], doubtful=[], cubes={}, surface=None)); return
+    scene = Scene(a.photos, **s); say(scene.about()); cv2.setNumThreads(1)
     for line in sys.stdin:
         try:
-            q = json.loads(line); say(scene.find(q['find'][0], q['find'][1:]) if 'find' in q else scene.ends(q['ends']))
+            q = json.loads(line); say(scene.find(q['find'][0], q['find'][1:], q.get('on')) if 'find' in q else scene.grid(*q['grid']) if 'grid' in q else scene.measure(q['measure'], q['ends']))
         except (ValueError, KeyError, IndexError, TypeError, np.linalg.LinAlgError) as e: say(dict(error=f'{type(e).__name__}: {e}'))
 
 if __name__ == '__main__': main()

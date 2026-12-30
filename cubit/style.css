@@ -73,6 +73,12 @@ flowboxchild { padding: 0; }
 .gallery { background-color: #202425; color: #fff; }
 .gallery .way { margin: 14px; min-width: 42px; min-height: 42px; }
 .gallery .way:disabled { opacity: 0; }
+.column { background-color: @popover_bg_color; color: @popover_fg_color; padding: 12px; }
+.taken .row { border-radius: 9px; }
+.taken .row > button:first-child { padding: 5px 8px; }
+.taken .row.chosen { background-color: alpha(#d94a0d, .16); }
+.taken .number { min-width: 18px; min-height: 18px; border-radius: 99px; background-color: alpha(currentColor, .12); }
+.taken .chosen .number { background-color: #d94a0d; color: #fff; }
 .beside .name { padding: 4px 11px; border-radius: 99px; font-size: .85em; }
 .strip { background-color: #202425; }
 .thumb { padding: 0; border-radius: 8px; opacity: .55; }

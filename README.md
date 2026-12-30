@@ -25,10 +25,12 @@ computer does the work, asks when something is unclear, and sends back pictures 
   or of the one that is clicked; a grid shows that surface, and what the model covers of it.
 - **Pointing at things:** mark places in a photo and write about them by their numbers, for example what
   is wrong with the model there.
-- **Measuring on a photo:** click any two places. Cubit works out where all the photos were taken from
-  and looks for each place in another one, beside the first. When it is not sure it asks you to point at
-  the place there, on a line where it must be. The distance comes with how exact it is. From a single
-  photo it measures on the surface the cube stands on, and heights above it.
+- **Measuring on photos:** distances, heights and angles between any places that two photos show.
+  Click a place; Cubit works out where all the photos were taken from and looks for the place in
+  another one, beside the first. When it is not sure it asks you to point at the place there, on a line
+  where it must be. Every number comes with how exact it is, and all of them are in a list, to highlight
+  or remove. On the plane of a side of a cube, which you choose, one photo is enough; what no other
+  photo confirms is marked with ≈.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,
   area or diameter, and click two for the distance or angle between them. A cut shows the inside
   of the model, and what it cuts through can be measured too.
@@ -111,8 +113,9 @@ someone who sets out to break it.
 | `gallery.py` | photos over the whole window, with room for tools |
 | `placing.py`, `overlay.py` | where a photo was taken from and a model stands in it, and the model drawn over the photo |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
-| `onphoto.py`, `pins.py` | measuring on a photo; marking places in it for the agent |
-| `anywhere.py`, `room.py` | measuring between places that two photos show, and the script `scene.py` that knows where the photos were taken from |
+| `onphoto.py`, `beside.py`, `takenlist.py` | measuring on photos: the tool, the second photo beside, the list of measurements |
+| `measuring.py`, `room.py` | what is being measured and what has been, and the script `scene.py` that knows where the photos were taken from |
+| `pins.py` | marking places in a photo for the agent |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |
 

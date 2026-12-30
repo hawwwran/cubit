@@ -8,10 +8,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import random
 import statistics
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .scene import Look
 from .shapes import Vector, add, dot, unit
@@ -113,15 +112,6 @@ class Camera(NamedTuple):
             return None
         return add(eye, ray, (level - eye[2]) / ray[2])
 
-    def height(self, foot: Vector, spot: Spot) -> Optional[float]:
-        """How high above the foot the place seen there is, when it is right over it."""
-        ray, off = self._ray(spot), add(foot, self.eye, -1)
-        away = 1 - ray[2] ** 2
-        # A ray along the vertical says nothing; one that has to go back has nothing over the foot.
-        if away < 1e-4 or dot(off, ray) - ray[2] * off[2] <= 0:
-            return None
-        return (ray[2] * dot(off, ray) - off[2]) / away
-
 
 class Cube(NamedTuple):
     base: Vector  # the middle of its bottom
@@ -195,13 +185,6 @@ class Shot(NamedTuple):
         cube = self.cubes[name]
         return self._replace(camera=self.camera.raised(cube.base[2]), others=tuple(c.raised(level) for c, level in zip(self.others, cube.levels)),
                              doubtful=self.doubtful or cube.doubtful)
-
-    def give_or_take(self, size: Callable[[Camera, Callable[[Spot], Spot]], Optional[float]], reading: float) -> float:
-        """Two standard deviations of a size, with the places in the photo read this exactly (pixels)."""
-        chance = random.Random(0)
-        sizes = [size(camera, lambda spot: tuple(p + chance.gauss(0, reading) for p in spot)) for camera in self.others]
-        sizes = [s for s in sizes if s is not None]
-        return 2 * statistics.pstdev(sizes) if len(sizes) > 1 else 0.
 
 
 class View:

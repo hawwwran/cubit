@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from gi.repository import GLib
 
@@ -14,25 +14,40 @@ from .paths import toolbox_dir, venv_python
 from .placing import Spot
 from .session import run_lines
 
+Side = Tuple[str, str]  # a cube and the name of one of its sides
 Seen = Tuple[float, float, float]  # a place in a photo, and how exactly it is known (pixels)
 
 
+class Sides(NamedTuple):
+    """Of a cube in a photo."""
+    corners: Dict[str, List[Spot]]
+    front: List[str]  # those that are seen
+
+
 class Room:
-    def __init__(self, photos: List[Path], keep: Path, on_known: Callable[[], None]):
+    def __init__(self, photos: List[Path], keep: Optional[Path], on_known: Callable[[], None]):
         self.photos = list(photos)
         self.known: Optional[bool] = None  # None while it is being worked out, False when that failed
         self.sizes: Dict[Path, Tuple[float, float]] = {}  # of the photos that can be used
         self.moved: List[Path] = []  # those where the cube stood elsewhere
+        self.doubtful: List[Path] = []  # those where the cube is hard to read, with no other photo to help
+        self.cubes: Dict[Path, Dict[str, Sides]] = {}
+        self.surface: Optional[Side] = None  # what is measured on; at first what the lowest cube stands on
+        self._grids: Dict[Tuple[Path, Side], Optional[List[List[Spot]]]] = {}
         self._on_known, self._waiting = on_known, []
         script = toolbox_dir() / "measuring-cube" / "scripts" / "scene.py"
         few = {"OMP_NUM_THREADS": "4", "OPENBLAS_NUM_THREADS": "4"}
-        self._process = run_lines(host_cmd([str(venv_python()), str(script), *map(str, self.photos), "--keep", str(keep)], few), self._line, self._ended, talk=True)
+        self._process = run_lines(host_cmd([str(venv_python()), str(script), *map(str, self.photos), *(("--keep", str(keep)) if keep else ())], few), self._line, self._ended, talk=True)
 
     def _line(self, line: str) -> None:
         answer = json.loads(line)
         if self.known is None:
             self.sizes = {self.photos[i]: (float(size[0]), float(size[1])) for i, size in zip(answer["photos"], answer["sizes"])}
             self.moved = [self.photos[i] for i in answer["moved"]]
+            self.doubtful = [self.photos[i] for i in answer["doubtful"]]
+            self.cubes = {self.photos[int(i)]: {name: Sides({side: [tuple(p) for p in corners] for side, corners in cube["sides"].items()}, cube["front"])
+                                                for name, cube in cubes.items()} for i, cubes in answer["cubes"].items()}
+            self.surface = tuple(answer["surface"]) if answer["surface"] else None
             self.known = True
             self._on_known()
         elif self._waiting:
@@ -55,21 +70,34 @@ class Room:
             self._waiting.remove(done)
             GLib.idle_add(done, None)
 
-    def find(self, photo: Path, spot: Spot, done: Callable[[Optional[Dict]], None]) -> None:
+    def find(self, photo: Path, spot: Spot, on: Optional[Side], done: Callable[[Optional[Dict]], None]) -> None:
         """The same place in the other photos: see scene.py."""
         def named(answer: Optional[Dict]) -> None:
             for seen in answer["seen"] if answer else ():
                 seen["photo"] = self.photos[seen["photo"]]
             done(answer)
-        self._ask({"find": [self.photos.index(photo), *spot]}, named)
+        self._ask({"find": [self.photos.index(photo), *spot], "on": on}, named)
 
-    def ends(self, ends: List[Dict[Path, Seen]], done: Callable[[Optional[Dict]], None]) -> None:
-        """Where they are in every photo, and how far apart two of them are."""
+    def measure(self, kind: str, ends: List[Tuple[Dict[Path, Seen], Optional[Side]]], done: Callable[[Optional[Dict]], None]) -> None:
+        """Where the ends are in every photo and, when they are all there, what is between them."""
         def named(answer: Optional[Dict]) -> None:
             if answer:
                 answer["spots"] = [{self.photos[int(i)]: tuple(spot) for i, spot in spots.items()} for spots in answer["spots"]]
+                answer["guide"] = {self.photos[int(i)]: [tuple(spot) for spot in line] for i, line in answer["guide"].items()}
             done(answer)
-        self._ask({"ends": [[[self.photos.index(photo), *seen] for photo, seen in end.items()] for end in ends]}, named)
+        self._ask({"measure": kind, "ends": [{"seen": [[self.photos.index(photo), *place] for photo, place in seen.items()], "on": on} for seen, on in ends]}, named)
+
+    def grid(self, photo: Path, on_there: Callable[[], None]) -> List[List[Spot]]:
+        """Lines on the surface; none while they are being worked out."""
+        key = photo, self.surface
+        if key not in self._grids and self.surface:
+            self._grids[key] = None
+
+            def known(answer: Optional[Dict]) -> None:
+                self._grids[key] = [[tuple(p) for p in line] for line in answer["lines"]] if answer else []
+                on_there()
+            self._ask({"grid": [self.photos.index(photo), *self.surface]}, known)
+        return self._grids.get(key) or []
 
     def close(self) -> None:
         """Once its input ends, so does it."""

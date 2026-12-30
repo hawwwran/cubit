@@ -83,6 +83,12 @@ class Canvas(Gtk.Widget):
                 for all_, size, at in ((width, w, self._middle[0]), (height, h, self._middle[1])))
         return x, y, w, h
 
+    def spot(self, x: float, y: float) -> Optional[Tuple[float, float]]:
+        """The place of the picture there, 0 to 1."""
+        frame = self.frame()
+        spot = ((x - frame[0]) / frame[2], (y - frame[1]) / frame[3]) if frame else (-1., -1.)
+        return spot if all(0 <= p < 1 for p in spot) else None
+
     def show_around(self, x: float, y: float, share: float) -> None:
         """A place of the picture (0 to 1) in the middle, with this share of its longer side around it."""
         frame = self.frame()
@@ -233,9 +239,13 @@ class GalleryPage(Adw.NavigationPage, Hand):
             self.stage.add_overlay(button)
             self.ways.append(button)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.desk = Gtk.Box(homogeneous=True, spacing=2, css_classes=["gallery"])
+        self.desk = Gtk.Box(homogeneous=True, spacing=2, hexpand=True, css_classes=["gallery"])
         self.desk.append(self.stage)
-        content.append(self.desk)
+        self.column = Gtk.Box(width_request=290, hexpand=False, css_classes=["column"], visible=False)  # for a tool, when there is room
+        work = Gtk.Box()
+        work.append(self.desk)
+        work.append(self.column)
+        content.append(work)
         content.append(self._panel())
         content.append(self._strip())
         view = Adw.ToolbarView(content=content)
@@ -335,10 +345,14 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.layers.set_child(layer) if lowest else self.layers.add_overlay(layer)
 
     def beside(self, widget: Gtk.Widget) -> None:
-        """Room for one more picture beside this one, or below it in a narrow window, while the widget is visible."""
+        """Room for one more picture beside this one, or below it where they are larger that way, while the widget is visible."""
         self.desk.append(widget)
-        self.canvas.connect("moved", lambda *_a: self.desk.set_orientation(
-            Gtk.Orientation.HORIZONTAL if self.desk.get_width() > self.desk.get_height() else Gtk.Orientation.VERTICAL))
+
+        def turn(*_args) -> None:
+            width, height = self.desk.get_width(), self.desk.get_height()
+            across, below = min(width / 2 / 4, height / 3), min(width / 4, height / 2 / 3)  # how large a photo of 4:3 gets
+            self.desk.set_orientation(Gtk.Orientation.HORIZONTAL if across >= below else Gtk.Orientation.VERTICAL)
+        self.canvas.connect("moved", turn)
 
     @property
     def _pointing(self) -> Optional[Tool]:

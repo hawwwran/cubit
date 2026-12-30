@@ -50,23 +50,16 @@ class Placing(unittest.TestCase):
             self.assertAlmostEqual((1 - out[1] / out[3]) * height / 2, y, 6)
             self.assertLess(abs(out[2] / out[3]), 1)
 
-    def test_measuring_on_the_photo(self):
+    def test_places_on_the_ground(self):
         c = camera()
-        foot, top, other = (120., -340., 0.), (120., -340., 250.), (-200., 90., 0.)
+        foot = 120., -340., 0.
         for a, b in zip(c.ground(c.spot(foot)), foot):
             self.assertAlmostEqual(a, b, 6)
-        self.assertAlmostEqual(c.height(foot, c.spot(top)), 250, 6)
-        beside = c.spot(top)[0] + 40, c.spot(top)[1]  # not quite above it
-        self.assertAlmostEqual(c.height(foot, beside), 250, -1)
         level = camera(eye=(0., -1000., 200.), target=(0., 0., 200.))
         self.assertIsNone(level.ground((2000., 1499.)))  # the horizon
         self.assertIsNone(level.ground((2000., 100.)))
         self.assertIsNotNone(level.ground((2000., 2500.)))
         self.assertIsNone(camera(eye=(0., -500., -300.), target=(0., 0., 0.)).ground((2000., 1500.)))  # from below
-        others = tuple(c._replace(focus=c.focus * f) for f in (.98, 1., 1.02))
-        size = lambda k, read: math.dist(k.ground(read(c.spot(foot))), k.ground(read(c.spot(other))))  # noqa: E731
-        exact, rough = (placing.Shot(c, others * 15).give_or_take(size, reading) for reading in (0., 20.))
-        self.assertTrue(0 < exact < rough)
 
     def test_what_the_script_says_about_a_photo(self):
         c = camera()

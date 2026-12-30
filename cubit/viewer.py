@@ -4,7 +4,6 @@ where the model can be turned around."""
 from __future__ import annotations
 
 import sys
-import threading
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Union
 
@@ -13,24 +12,13 @@ from gi.repository import Adw, Gdk, GLib, GObject, Gtk
 from . import mesh
 from .i18n import _, number
 from .scene import Camera, Hit, Lit, Look, Scene, Unavailable
+from .sceneview import SceneView
 from .shapes import Cut, Shapes, Vector
 from .tools3d import Tools
-from .widgets import FileCard, Scaled, open_file, save_copy
+from .widgets import FileCard, Scaled, in_background, open_file, save_copy
 
 VIEWED = (".3mf",)
 PICTURE = 512
-
-
-def _in_background(work: Callable, done: Callable) -> None:
-    """done(what `work` returned, or None when the model cannot be read), on the main thread."""
-    def run():
-        try:
-            result = work()
-        except mesh.Unreadable as error:
-            print(f"viewer: {error}", file=sys.stderr)
-            result = None
-        GLib.idle_add(lambda: done(result) and False)
-    threading.Thread(target=run, daemon=True).start()
 
 
 def _texture(content: Optional[bytes]) -> Optional[Gdk.Texture]:
@@ -60,12 +48,18 @@ def _drawn(model: mesh.Model) -> Optional[Gdk.Texture]:
 class ModelCard(Gtk.Box):
     """A model among the results: its picture, which opens the viewer, over the usual file card."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, on_photos: Callable[[Path], None]):
+        """`on_photos` shows the model over the photos."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.START, css_classes=["model"], overflow=Gtk.Overflow.HIDDEN)
         self.path = path
         self.tile = Gtk.Button(css_classes=["flat", "stage"], tooltip_text=_("View in 3D"), height_request=280)
         self.tile.connect("clicked", lambda *_a: self.view())
-        self.append(self.tile)
+        self.stage = Gtk.Overlay(child=self.tile)
+        over = Gtk.Button(child=Adw.ButtonContent(icon_name="image-x-generic-symbolic", label=_("Show in photos")), css_classes=["on-tile"],
+                          halign=Gtk.Align.START, valign=Gtk.Align.END, tooltip_text=_("The model over the photos, where the real thing stands"))
+        over.connect("clicked", lambda *_a: on_photos(path))
+        self.stage.add_overlay(over)
+        self.append(self.stage)
         self.append(FileCard(path))
 
         def look() -> Union[Gdk.Texture, mesh.Model]:
@@ -75,7 +69,7 @@ class ModelCard(Gtk.Box):
             if isinstance(found, mesh.Model):
                 found = _drawn(found)
             if not found:
-                self.tile.set_visible(False)  # what is left is the usual card
+                self.stage.set_visible(False)  # what is left is the usual card
                 return
             picture = Scaled(found, (420, 270))
             picture.set_halign(Gtk.Align.CENTER)
@@ -83,7 +77,7 @@ class ModelCard(Gtk.Box):
             overlay = Gtk.Overlay(child=picture)
             overlay.add_overlay(Gtk.Label(label="3D", css_classes=["badge"], halign=Gtk.Align.END, valign=Gtk.Align.END))
             self.tile.set_child(overlay)
-        _in_background(look, seen)
+        in_background(look, seen)
 
     def view(self) -> None:
         views = self.get_ancestor(Adw.NavigationView)
@@ -91,23 +85,18 @@ class ModelCard(Gtk.Box):
             views.push(ModelPage(self.path))
 
 
-class ModelView(Gtk.GLArea):
+class ModelView(SceneView):
     """The model, turned by dragging, moved with another button or Shift, zoomed by scrolling.
     What the pointer does without dragging goes to the tools."""
 
     def __init__(self, model: mesh.Model, on_failure: Callable[[], None]):
-        super().__init__(hexpand=True, vexpand=True, focusable=True)
-        self.model, self.on_failure = model, on_failure
-        self.scene: Optional[Scene] = None
+        super().__init__(model, on_failure, focusable=True)
         self.tools = Tools(self)
         self._cut: tuple = (None, ())
         self._lit: Sequence[Lit] = ()
         self._last = (0., 0.)
         self._pulling = self._dragging = False
         self._pinched = 1.
-        self.connect("realize", self._realized)
-        self.connect("unrealize", self._unrealized)
-        self.connect("render", self._render)
         self.connect("resize", lambda *_a: GLib.idle_add(lambda: self.tools.refresh() and False))
         self._point("grab")
 
@@ -136,34 +125,9 @@ class ModelView(Gtk.GLArea):
         keys.connect("key-pressed", self._key)
         self.add_controller(keys)
 
-    def _realized(self, *_args) -> None:
-        self.make_current()
-        try:
-            if self.get_error():
-                raise Unavailable(self.get_error().message)
-            self.scene = Scene(self.model)
-            self.scene.cut(*self._cut)
-            self.scene.light(self._lit)
-        except Unavailable as error:
-            print(f"viewer: {error}", file=sys.stderr)
-            GLib.idle_add(lambda: self.on_failure() and False)
-
-    def _unrealized(self, *_args) -> None:
-        if self.scene:
-            self.make_current()
-            self.scene.free()
-            self.scene = None
-
-    def _render(self, *_args) -> bool:
-        if self.scene:
-            factor = self.get_scale_factor()
-            try:
-                self.scene.draw(self.get_width() * factor, self.get_height() * factor)
-            except Unavailable as error:
-                print(f"viewer: {error}", file=sys.stderr)
-                self.scene = None
-                GLib.idle_add(lambda: self.on_failure() and False)
-        return True
+    def prepare(self) -> None:
+        self.scene.cut(*self._cut)
+        self.scene.light(self._lit)
 
     # --- for the tools
     @property
@@ -297,7 +261,7 @@ class ModelPage(Adw.NavigationPage):
         self.set_child(self.content)
         self._closed = False
         self.connect("hidden", self._hidden)
-        _in_background(lambda: mesh.load(path), self._loaded)
+        in_background(lambda: mesh.load(path), self._loaded)
 
     def _hidden(self, *_args) -> None:
         """Lets go of the model, tens of megabytes. The view itself may outlive the page: Python does
@@ -332,7 +296,7 @@ class ModelPage(Adw.NavigationPage):
         for button in (tools.measure, tools.cutting, self.reset):
             bar.append(button)
         stage.add_overlay(bar)
-        _in_background(lambda: Shapes(model), lambda shapes: None if self._closed else tools.ready(shapes))
+        in_background(lambda: Shapes(model), lambda shapes: None if self._closed else tools.ready(shapes))
         self.reset.set_sensitive(True)
         self.content.set_content(content)
         self.view.grab_focus()

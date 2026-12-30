@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -16,6 +17,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E4
 
 from . import markup  # noqa: E402
 from .i18n import _  # noqa: E402
+from .mesh import Unreadable  # noqa: E402
 from .projects import IMAGE_TYPES, MODEL_TYPES  # noqa: E402
 
 KINDS = {
@@ -36,6 +38,18 @@ def human_size(size: int) -> str:
             return f"{size:.0f} {unit}" if unit != "MB" else f"{size:.1f} {unit}"
         size /= 1000
     return f"{size:.1f} GB"
+
+
+def in_background(work: Callable, done: Callable) -> None:
+    """done(what `work` returned, or None when the model cannot be read), on the main thread."""
+    def run():
+        try:
+            result = work()
+        except Unreadable as error:
+            print(f"viewer: {error}", file=sys.stderr)
+            result = None
+        GLib.idle_add(lambda: done(result) and False)
+    threading.Thread(target=run, daemon=True).start()
 
 
 def load_texture(path: Path, size: Optional[int], done: Callable[[Optional[Gdk.Texture]], None]) -> None:

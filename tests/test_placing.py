@@ -1,0 +1,102 @@
+import hashlib
+import json
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from cubit import mesh, placing, scene  # noqa: E402
+from cubit.shapes import add, cross, dot, unit  # noqa: E402
+
+LEVEL = (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)
+
+
+def camera(eye=(900., -1200., 1100.), target=(20., 30., 0.), bend=0.):
+    ahead = unit(add(target, eye, -1))
+    right = unit(cross(ahead, (0., 0., 1.)))
+    turn = right, cross(ahead, right), ahead
+    return placing.Camera((4000., 3000.), 2700., bend, turn, tuple(-dot(row, eye) for row in turn))
+
+
+def seen(camera, point):
+    """In pixels of the photo from its corner, the way cube.py has it."""
+    x, y, z = add(tuple(dot(row, point) for row in camera.turn), camera.shift)
+    x, y = x / z, y / z
+    bent = 1 + camera.bend * (x * x + y * y)
+    return camera.size[0] / 2 + camera.focus * bent * x, camera.size[1] / 2 + camera.focus * bent * y
+
+
+class Placing(unittest.TestCase):
+    def test_the_scene_agrees_with_the_photo(self):
+        frame, (width, height) = (-300., 40., 1600., 1200.), (900, 700)
+        view = placing.View(camera(), frame, (-100, -100, 0), (100, 100, 200))
+        look, (sight, projection) = view.look(), view.matrices(width, height)
+        for point in ((0., 0., 0.), (100., -100., 200.), (-70., 20., 90.)):
+            x, y = (o + p * .4 for o, p in zip(frame, seen(view.camera, point)))
+            for a, b in zip(look.project(point), (x, y)):
+                self.assertAlmostEqual(a, b, 6)
+            p = (*point, 1.)
+            at = [sum(sight[c * 4 + r] * p[c] for c in range(4)) for r in range(4)]
+            out = [sum(projection[c * 4 + r] * at[c] for c in range(4)) for r in range(4)]
+            self.assertAlmostEqual((out[0] / out[3] + 1) * width / 2, x, 6)
+            self.assertAlmostEqual((1 - out[1] / out[3]) * height / 2, y, 6)
+            self.assertLess(abs(out[2] / out[3]), 1)
+
+    def test_a_model_that_stands_elsewhere(self):
+        a = math.radians(35)
+        place = placing.Place(((math.cos(a), -math.sin(a), 0.), (math.sin(a), math.cos(a), 0.), (0., 0., 1.)), (50., -20., 10.))
+        original = camera(bend=-.05)
+        moved = original.of(place)
+        for point in ((0., 0., 0.), (30., 40., 50.)):
+            for x, y in zip(seen(moved, point), seen(original, place.out(point))):
+                self.assertAlmostEqual(x, y, 6)
+        for x, y in zip(place.out(moved.eye), (900., -1200., 1100.)):
+            self.assertAlmostEqual(x, y, 6)
+
+    def test_placement_belongs_to_one_version_of_the_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            model = project / "box.3mf"
+            model.write_bytes(b"one")
+            self.assertIsNone(placing.placement(project, model))
+            c = camera()
+            good = {"model": hashlib.sha256(b"one").hexdigest(), "R": LEVEL, "t": [1, 2, 3],
+                    "photos": {"photos/a.jpg": {"size": c.size, "f": c.focus, "k1": 0, "R": c.turn, "t": c.shift}}}
+            file = placing.placement_file(project, model)
+            file.parent.mkdir()
+            file.write_text(json.dumps(good))
+            found = placing.placement(project, model)
+            self.assertEqual((found.place.shift, found.cameras["photos/a.jpg"].size), ((1., 2., 3.), (4000., 3000.)))
+            for bad in ({"R": [[1, 0, 0]]}, {"R": None}, {"t": ["a", 1, 2]}, {"t": [1, 2, float("nan")]}, {"photos": []}, {"photos": {}},
+                        {"photos": {"a": {**good["photos"]["photos/a.jpg"], "f": 0}}}, {"photos": {"a": 5}}):
+                file.write_text(json.dumps({**good, **bad}))
+                self.assertIsNone(placing.placement(project, model), bad)
+            for text in ("[]", "no", "{}"):
+                file.write_text(text)
+                self.assertIsNone(placing.placement(project, model), text)
+            file.write_text(json.dumps(good))
+            model.write_bytes(b"two")
+            self.assertIsNone(placing.placement(project, model))
+
+    def test_contour_of_a_smooth_body(self):
+        """A cube seen from its corner: six of its edges are the outline."""
+        points = [(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+        quads = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
+        corners = [i for a, b, c, d in quads for i in (a, b, c, a, c, d)]
+        model = mesh.Model()
+        model.vertices, model.corners = [tuple(map(float, p)) for p in points], corners
+        sides = {(corners[i], corners[i + 1 if i % 3 < 2 else i - 2]): i // 3 for i in range(len(corners))}
+        model.beside = [sides[b, a] for a, b in sides]
+        for i in range(0, len(corners), 3):
+            a, b, c = (model.vertices[n] for n in corners[i:i + 3])
+            model.facets.append(unit(cross(add(b, a, -1), add(c, a, -1))))
+        self.assertEqual(len(scene.contour(model, (5., 6., 7.))) // 6, 6)
+        self.assertEqual(len(scene.contour(model, (.5, .5, 9.))) // 6, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

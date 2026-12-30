@@ -5,6 +5,9 @@
   cube.py plane PHOTO --on floor|+X|K1:+Z --pts "x,y x,y ..."       distances in one plane (1 photo)
   cube.py height PHOTO --base x,y --top x,y         vertical height above the floor (1 photo)
   cube.py solve PROJECT.json [-o OUT.json] [--dxf PLAN.dxf]         several photos: 3D points, dimensions, floor plan
+  cube.py place MODEL --cameras OUT.json [--points "A=0,0,0 B=268,0,0" [--free] | --at=x,y,z --turn DEG] [--check OUT.png]
+                                                    where a finished model stands in the photos of `solve`
+  cube.py camera PHOTO...                           where the camera was above the floor (or table) under the cube
 Coordinates are pixels of the photo after its EXIF rotation. Lengths are in mm."""
 import argparse, json, math, os, sys
 import numpy as np, cv2
@@ -160,13 +163,17 @@ def ray_plane(P, f, wh, R, t, n, d):
     if (k <= 0).any(): die('the point is not in the given plane (its ray misses it), check the plane and the pixels')
     return C + D*k[:, None]
 
-def mc(s, c, fn, click, N=80):
-    """uncertainty, 1 sigma: corner noise 0.3 px, reading of the points, focal length 2 % (10 % without EXIF)"""
-    rng = np.random.default_rng(0); v = s['cubes'][c]; out = []
+def shaken(s, c, rng, N):
+    """N possible cameras (f, R, t): corner noise 0.3 px, focal length 2 % (10 % without EXIF)"""
     for _ in range(N):
-        f = s['f']*(1+rng.normal(0, dict(EXIF=.02, given=.005).get(s['fsrc'], .1))); ms = [dict(m, img=m['img']+rng.normal(0, .3, m['img'].shape)) for m in v['ms']]
-        r, t, _, _ = pose(ms, Kmat(f, s['wh'])); 
-        try: out.append(fn(f, cv2.Rodrigues(r)[0], t, lambda P: P+rng.normal(0, click, P.shape)))
+        f = s['f']*(1+rng.normal(0, dict(EXIF=.02, given=.005).get(s['fsrc'], .1))); ms = [dict(m, img=m['img']+rng.normal(0, .3, m['img'].shape)) for m in s['cubes'][c]['ms']]
+        r, t, _, _ = pose(ms, Kmat(f, s['wh'])); yield f, cv2.Rodrigues(r)[0], t
+
+def mc(s, c, fn, click, N=80):
+    """uncertainty, 1 sigma: that of the camera and the reading of the points"""
+    rng = np.random.default_rng(0); out = []
+    for f, R, t in shaken(s, c, rng, N):
+        try: out.append(fn(f, R, t, lambda P: P+rng.normal(0, click, P.shape)))
         except SystemExit: pass
     return np.std(out, 0)
 
@@ -190,6 +197,20 @@ def cmd_height(a):
         A = np.c_[up, -D]; q = np.linalg.lstsq(A, C-X, rcond=None)[0]; return [q[0]]
     val = fn(s['f'], cv2.Rodrigues(v['r'])[0], v['t'], lambda P: P)[0]
     print(json.dumps(dict(cube=c, down=f, height_mm=round(float(val), 1), sigma_mm=round(float(mc(s, c, fn, a.click)[0]), 1), warnings=warn(v, s)), ensure_ascii=False, indent=1))
+
+def camera(f, R, t, wh, k1=0.):
+    """x = R.X + t in the camera (x right, y down, z ahead); pixel = f.m.(1 + k1.|m|^2) + the middle of the photo, m = x/z, y/z"""
+    return dict(size=list(wh), f=round(float(f), 3), k1=round(float(k1), 6), R=[[round(float(q), 9) for q in r] for r in R], t=[round(float(q), 4) for q in t])
+
+def cmd_camera(a):
+    out = []
+    for p in a.photos:
+        s = analyse(p, a.f)
+        if not s['cubes']: out.append(dict(photo=p, camera=None)); continue
+        c = pick(s, a.cube); v = s['cubes'][c]; A = align(v['down']); up = np.array([0, 0, edge(c)/2])
+        def above(f, R, t): R = R @ A.T; return camera(f, R, t-R @ up, s['wh'])
+        out.append(dict(photo=p, cube=c, camera=above(s['f'], cv2.Rodrigues(v['r'])[0], v['t']), shaken=[above(*q) for q in shaken(s, c, np.random.default_rng(0), 40)], warnings=warn(v, s)))
+    print(json.dumps(out, ensure_ascii=False))
 
 def cmd_zoom(a):
     img, _, _ = load(a.photo); h, w = img.shape[:2]; n = a.size; x0 = int(np.clip(a.x-n/2, 0, max(0, w-n))); y0 = int(np.clip(a.y-n/2, 0, max(0, h-n)))
@@ -336,7 +357,62 @@ def cmd_solve(a):
         if a.dxf: dxf(a.dxf, O, room.get('openings', []), X); out['dxf'] = a.dxf
     elif a.dxf: notes.append('no DXF was made: room.outline or the position of one of its corners is missing')
     txt = json.dumps(out, ensure_ascii=False, indent=1); print(txt)
-    if a.o: open(a.o, 'w').write(txt)
+    if a.o:     # with the cameras, for `place`
+        out['cameras'] = {os.path.abspath(os.path.join(base, p)): camera(f[gi[S[p]['group']]], *cam[p], S[p]['wh'], k1[gi[S[p]['group']]]) for p in P}
+        open(a.o, 'w').write(json.dumps(out, ensure_ascii=False, indent=1))
+
+# ---------- a model in the photos ----------
+def fit(M, X, free):
+    """rotation and shift that bring the points M of the model onto X; only turned about the vertical unless free"""
+    m, x = M.mean(0), X.mean(0); H = (M-m).T @ (X-x)
+    if free:
+        if np.linalg.matrix_rank(M-m, 1e-3*np.abs(M-m).max()) < 2: die('--free needs at least 3 points that are not in one line')
+        U, _, V = np.linalg.svd(H); R = V.T @ np.diag([1, 1, np.sign(np.linalg.det(V.T @ U.T))]) @ U.T
+    else:
+        if np.abs((M-m)[:, :2]).max() < 1: die('the points must not be just above each other')
+        a = math.atan2(H[0, 1]-H[1, 0], H[0, 0]+H[1, 1]); R = Ro.from_euler('z', a).as_matrix()
+    return R, x-R @ m
+
+def cmd_place(a):
+    import hashlib
+    sol = json.load(open(a.cameras))
+    if not sol.get('cameras'): die(f'{a.cameras} has no cameras: run `solve` again with -o')
+    out = {}
+    if a.points:
+        pairs = dict(q.split('=') for q in a.points.split()); lost = [n for n in pairs if n not in sol['points']]
+        if lost: die(f"these points are not in {a.cameras}: {', '.join(lost)}")
+        if len(pairs) < 2: die('give at least 2 points, better 4 or more')
+        M, X = (np.array(q, float) for q in ([p.split(',') for p in pairs.values()], [sol['points'][n] for n in pairs])); R, t = fit(M, X, a.free)
+        far = np.linalg.norm(X-X.mean(0), axis=1).max()
+        out['off_mm'] = {n: round(float(d), 1) for n, d in zip(pairs, np.linalg.norm(M @ R.T+t-X, axis=1))}
+        if max(out['off_mm'].values()) > max(5, .05*far): out['warnings'] = ['the points do not fit the model: swapped corners, another size, or a model lying on its side (--free)']
+    else: R, t = Ro.from_euler('z', a.turn, degrees=True).as_matrix(), np.array([float(q) for q in a.at.split(',')])
+    o = a.o or os.path.join('work', os.path.basename(a.model)+'.placed.json'); os.makedirs(os.path.dirname(o) or '.', exist_ok=True)
+    placed = dict(model=hashlib.sha256(open(a.model, 'rb').read()).hexdigest(), R=[[round(float(q), 9) for q in r] for r in R], t=[round(float(q), 3) for q in t],
+                  photos={os.path.relpath(p): c for p, c in sol['cameras'].items()})
+    open(o, 'w').write(json.dumps(placed, indent=1))
+    print(json.dumps(dict(out, saved=o, at=placed['t'], photos=list(placed['photos'])), ensure_ascii=False, indent=1))
+    if a.check: check(a.model, placed, a.check)
+
+def check(model, placed, path):
+    """the model drawn half transparent over each photo"""
+    import trimesh
+    m = trimesh.load(model, force='mesh'); R, t = np.array(placed['R']), np.array(placed['t']); X = m.triangles @ R.T+t; N = m.face_normals @ R.T; tiles = []
+    for p, c in placed['photos'].items():
+        img, _, _ = load(p); h, w = img.shape[:2]; Rc = np.array(c['R']); q = X @ Rc.T+c['t']; n = N @ Rc.T
+        ok = (q[..., 2] > 1).all(1) & ((n*q[:, 0]).sum(1) < 0); q, n = q[ok], n[ok]
+        if not len(q): continue
+        k = q[..., :2]/q[..., 2:]; k = k*(1+c['k1']*(k**2).sum(-1, keepdims=True))*c['f']+[(w-1)/2, (h-1)/2]
+        lo, hi = np.percentile(k.reshape(-1, 2), 1, 0), np.percentile(k.reshape(-1, 2), 99, 0)
+        if (hi < 0).any() or (lo > [w, h]).any(): continue
+        b = max(60, .35*(hi-lo).max()); x0, y0 = np.clip(lo-b, 0, [w-2, h-2]).astype(int); x1, y1 = np.clip(hi+b, [x0+1, y0+1], [w, h]).astype(int)
+        lay = img.copy()
+        for i in np.argsort(-q[..., 2].mean(1)): cv2.fillConvexPoly(lay, np.clip(k[i]*8, -1e6, 1e6).astype(np.int32), tuple(float(g) for g in np.array([60, 150, 255])*(.55-.45*n[i, 2])), cv2.LINE_8, 3)
+        g = cv2.addWeighted(lay, .5, img, .5, 0)[y0:y1, x0:x1]; s = min(900/g.shape[1], 700/g.shape[0]); g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        T_ = np.zeros((740, 900, 3), np.uint8); T_[:g.shape[0], :g.shape[1]] = g; cv2.putText(T_, os.path.basename(p), (8, 730), 0, .7, (255, 255, 255), 1); tiles.append(T_)
+    if not tiles: die('the model is not in view of any photo: check the points or --at and --turn')
+    if len(tiles) % 2: tiles.append(np.zeros_like(tiles[0]))
+    cv2.imwrite(path, np.vstack([np.hstack(tiles[i:i+2]) for i in range(0, len(tiles), 2)])); print(f'{path}: look at it, the model must cover the real object')
 
 def dxf(path, O, openings, X):
     e0 = O[1]-O[0]; th = -math.atan2(e0[1], e0[0]); R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]]); tr = lambda p: R @ (np.asarray(p)[:2]-O[0])
@@ -361,4 +437,7 @@ if __name__ == '__main__':
     q = sp.add_parser('height'); q.add_argument('photo'); q.add_argument('--base', required=True); q.add_argument('--top', required=True)
     for r in (p, q): r.add_argument("--cube"); r.add_argument('--down'); r.add_argument('--click', type=float, default=2); r.add_argument('--f', type=float)
     p = sp.add_parser('solve'); p.add_argument('project'); p.add_argument('-o'); p.add_argument('--dxf')
+    p = sp.add_parser('camera'); p.add_argument('photos', nargs='+'); p.add_argument('--cube'); p.add_argument('--f', type=float)
+    p = sp.add_parser('place'); p.add_argument('model'); p.add_argument('--cameras', required=True); p.add_argument('--points'); p.add_argument('--free', action='store_true')
+    p.add_argument('--at', default='0,0,0'); p.add_argument('--turn', type=float, default=0); p.add_argument('--check'); p.add_argument('-o')
     a = ap.parse_args(); globals()['cmd_'+a.c](a)

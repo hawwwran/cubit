@@ -54,6 +54,20 @@ The cube stands on the top, so the plane `floor` and Z = 0 are the **table top**
 - Check right angles and identical legs on the measured points first, only then straighten them in the model. Tell the user what you straightened.
 - A second cube on the floor belongs in `cubes_off_floor` and connects the photos taken from below.
 
+## The model over the photos
+A finished model drawn over the photos shows at a glance whether it is right. `solve project.json -o solved.json` saves the cameras, `place` then finds where the model stands:
+
+`place MODEL.3mf --cameras solved.json --points "A=-700,-400,745 B=700,-400,745 C=700,400,745" --check check.png`
+
+- Each point is one of `solve` with its coordinates **in the model**. Give all that the model has, at least 2 that are not above each other. The model is only turned about the vertical; `--free` (3 points or more) also tilts it, for a model that lies on another side than the object.
+- `off_mm` is how far each point of the model is from the measured one. Everything far off means swapped corners; a single point, a wrong reading.
+- Without points: `--at=x,y,z --turn DEG` (with the `=`, or a negative x is taken for an option), the place of the model's origin in the frame of `solve` and its turn. When the model was built right in that frame, leave both out.
+- Look at the picture of `--check` (it needs trimesh). Where the model does not cover the object, correct the model or its place.
+- The place belongs to that very file: after every change of the model, run `place` again.
+- Only one photo, or nothing measured with `solve` yet: `solve` also takes a project with photos and no points.
+
+`camera PHOTO...` gives the camera above the floor (or table) under the cube from a single photo.
+
 ## Output to CAD
 **Object → SolidCraft.** Measure the main dimensions, diameters and spacings, round them only where the uncertainty allows it, and build a parametric model with named parameters. If the SolidCraft tools (MCP) are available, read its skill `solidcraft-modeling` first. Mark hidden parts as an estimate.
 

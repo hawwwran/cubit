@@ -32,7 +32,7 @@ _ARGUMENTS = {
     "GetShaderiv": (c_uint, c_uint, c_void_p), "GetShaderInfoLog": (c_uint, c_int, c_void_p, c_char_p),
     "AttachShader": (c_uint, c_uint), "BindAttribLocation": (c_uint, c_uint, c_char_p), "LinkProgram": (c_uint,),
     "GetProgramiv": (c_uint, c_uint, c_void_p), "UseProgram": (c_uint,), "DeleteProgram": (c_uint,),
-    "UniformMatrix4fv": (c_int, c_int, ctypes.c_ubyte, c_void_p), "Uniform1i": (c_int, c_int), "Uniform2i": (c_int, c_int, c_int), "Uniform4f": (c_int,) + (c_float,) * 4,
+    "UniformMatrix4fv": (c_int, c_int, ctypes.c_ubyte, c_void_p), "Uniform1i": (c_int, c_int), "Uniform1f": (c_int, c_float), "Uniform3f": (c_int,) + (c_float,) * 3, "Uniform2i": (c_int, c_int, c_int), "Uniform4f": (c_int,) + (c_float,) * 4,
     "EnableVertexAttribArray": (c_uint,), "VertexAttribPointer": (c_uint, c_int, c_uint, ctypes.c_ubyte, c_int, c_void_p),
     "DrawArrays": (c_uint, c_int, c_int), "Enable": (c_uint,), "Disable": (c_uint,), "DepthFunc": (c_uint,), "DepthMask": (ctypes.c_ubyte,),
     "ColorMask": (ctypes.c_ubyte,) * 4, "StencilFunc": (c_uint, c_int, c_uint), "StencilOp": (c_uint,) * 3,
@@ -49,12 +49,15 @@ _ANSWERS = {"CreateShader": (c_uint, c_uint), "CreateProgram": (c_uint,), "GetUn
 VERTEX = """
 in vec3 place; in vec3 normal; in vec3 color;
 uniform mat4 view; uniform mat4 projection; uniform vec4 plane; uniform ivec2 numbers;
+uniform float bend; uniform vec3 aside;
 out vec3 at; out vec3 facing; out vec3 paint; out vec3 spot; out float over; flat out int number;
 void main() {
   vec4 seen = view * vec4(place, 1.0);
   at = seen.xyz; facing = mat3(view) * normal; paint = color;
   spot = place; over = dot(plane.xyz, place) - plane.w; number = numbers.x + numbers.y * (gl_VertexID / 3);
-  gl_Position = projection * seen;
+  float r = dot(seen.xy, seen.xy) / max(seen.z * seen.z, 1e-9);  // the lens of a photo bends what is far from its middle
+  gl_Position = projection * vec4(seen.xy * (1.0 + bend * min(r, 2.0)), seen.zw);
+  gl_Position.xyz += aside * gl_Position.w;
 }"""
 # Light from the upper left behind the viewer, and a weaker one from the right.
 FRAGMENT = """
@@ -161,6 +164,7 @@ class Look(NamedTuple):
 class Camera:
     """Turns around a point of the model; the model stands upright, Z up."""
     ANGLE = math.radians(28)
+    bend = 0.
 
     def __init__(self, low: List[float], high: List[float]):
         self.center = [(a + b) / 2 for a, b in zip(low, high)]
@@ -210,7 +214,7 @@ class Camera:
         near, far = max(distance - reach, distance / 200, self.radius / 1000), distance + reach
         tall = 1 / math.tan(self.ANGLE / 2)
         projection = [tall * height / width, 0, 0, 0, 0, tall, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]
-        return (c_float * 16)(*view), (c_float * 16)(*projection)
+        return view, projection
 
 
 class _Sheet:
@@ -238,6 +242,20 @@ class _Sheet:
         self.gl.delete("VertexArrays", self.vertices)
 
 
+def contour(model: Model, eye: Vector) -> array:
+    """The lines between a triangle that is seen from there and one that is turned away. Those
+    where a triangle has no neighbour are among the edges of the model."""
+    points, corners = model.vertices, model.corners
+    front = [dot(normal, add(eye, points[corners[i * 3]], -1)) > 0 for i, normal in enumerate(model.facets)]
+    out = array("f")
+    for side, other in enumerate(model.beside):
+        triangle = side // 3
+        if other > triangle and front[other] != front[triangle]:
+            out.extend(points[corners[side]])
+            out.extend(points[corners[side + 1 if side % 3 < 2 else side - 2]])
+    return out
+
+
 class Lit(NamedTuple):
     """A face to colour: some triangles of the model, or outlines in the plane of the cut."""
     triangles: Sequence[int]
@@ -256,6 +274,7 @@ class Hit(NamedTuple):
 Loops = List[Tuple[int, int]]  # first point and count
 SHADED, PLAIN, HATCHED, NUMBERED = range(4)
 EDGE, FRAME = (.13, .15, .18, .75), (.06, .48, .45, .9)
+OUTLINE = ((2.6, (1., 1., 1., 1.)), (1.3, (.85, .29, .05, 1.)))  # pixels to each side, and the colour
 
 
 class Scene:
@@ -264,7 +283,7 @@ class Scene:
         self.model = model
         self.camera = Camera(model.low, model.high)
         self._program = self._build()
-        for name in ("view", "projection", "plane", "numbers", "mode", "tint", "hatch"):
+        for name in ("view", "projection", "plane", "numbers", "mode", "tint", "hatch", "bend", "aside"):
             setattr(self, f"_{name}", gl.GetUniformLocation(self._program, name.encode()))
         self._faces = _Sheet(gl, (model.points, 3, FLOAT), (model.normals, 3, FLOAT), (model.colors, 3, UNSIGNED_BYTE))
         self._edges = _Sheet(gl, (model.edges, 3, FLOAT))
@@ -275,6 +294,7 @@ class Scene:
         self._lights: List[Tuple[int, int, Loops, Tuple[float, ...]]] = []
         self._canvas: Tuple = ()
         self._size = (0, 0)
+        self._contour: Optional[_Sheet] = None
         self._numbered: Tuple = ()  # frame and buffers with the number of what is seen at each pixel
         self._numbered_for: Tuple = ()
 
@@ -326,6 +346,12 @@ class Scene:
         if points:
             self._lit = _Sheet(self.gl, (points, 3, FLOAT))
 
+    def contour(self, eye: Vector) -> None:
+        """Finds the edge of the model as seen from there, for outline()."""
+        if self._contour:
+            self._contour.free()
+        self._contour = _Sheet(self.gl, (contour(self.model, eye), 3, FLOAT))
+
     @staticmethod
     def _loops(points: array, outlines: Sequence[Sequence[Vector]]) -> Loops:
         loops = []
@@ -368,8 +394,10 @@ class Scene:
         gl.Clear(COLOR_BIT | DEPTH_BIT | STENCIL_BIT)
         gl.UseProgram(self._program)
         view, projection = self.camera.matrices(width, height)
-        gl.UniformMatrix4fv(self._view, 1, 0, view)
-        gl.UniformMatrix4fv(self._projection, 1, 0, projection)
+        gl.UniformMatrix4fv(self._view, 1, 0, (c_float * 16)(*view))
+        gl.UniformMatrix4fv(self._projection, 1, 0, (c_float * 16)(*projection))
+        gl.Uniform1f(self._bend, self.camera.bend)
+        gl.Uniform3f(self._aside, 0, 0, 0)
         gl.Enable(DEPTH_TEST)
         gl.DepthFunc(LEQUAL)
         gl.Disable(BLEND)
@@ -435,6 +463,33 @@ class Scene:
             gl.Uniform4f(self._tint, *FRAME)
             self._cap.draw(LOOP, 0, 4)
         self._finish()
+        self._hand_over(target, width, height)
+
+    def outline(self, width: int, height: int, factor: int = 1) -> None:
+        """Only the edges that are in sight, in lines wide enough for a photo."""
+        gl, target = self.gl, self.gl.number(DRAW_BINDING)
+        gl.BindFramebuffer(FRAMEBUFFER, self._smooth_canvas(width, height))
+        self._start(width, height)
+        self._clip(False)
+        gl.Uniform1i(self._mode, PLAIN)
+        gl.PolygonOffset(2, 4)
+        gl.ColorMask(0, 0, 0, 0)
+        self._faces.draw(TRIANGLES)
+        gl.ColorMask(1, 1, 1, 1)
+        gl.DepthMask(0)
+        for reach, color in OUTLINE:
+            gl.Uniform4f(self._tint, *color)
+            for i in range(12):  # OpenGL has no wide lines any more
+                x, y = math.cos(math.tau * i / 12) * reach * factor, math.sin(math.tau * i / 12) * reach * factor
+                gl.Uniform3f(self._aside, 2 * x / width, 2 * y / height, -.0004)
+                for sheet in filter(None, (self._edges, self._contour)):
+                    sheet.draw(LINES)
+        gl.DepthMask(1)
+        self._finish()
+        self._hand_over(target, width, height)
+
+    def _hand_over(self, target: int, width: int, height: int) -> None:
+        gl = self.gl
         gl.BindFramebuffer(READ_BUFFER, self._canvas[0])
         gl.BindFramebuffer(DRAW_BUFFER, target)
         gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, COLOR_BIT, NEAREST)
@@ -501,7 +556,7 @@ class Scene:
         self._drop(self._canvas)
         self._drop(self._numbered)
         self._canvas, self._numbered, self._size, self._numbered_for = (), (), (0, 0), ()
-        for sheet in (self._faces, self._edges, self._cap, self._lit):
+        for sheet in (self._faces, self._edges, self._cap, self._lit, self._contour):
             if sheet:
                 sheet.free()
         self.gl.DeleteProgram(self._program)

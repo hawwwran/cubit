@@ -148,7 +148,7 @@ class Answer(Gtk.Box):
             if path.suffix.lower() in IMAGE_TYPES:
                 pictures.append(Preview(path, self.chat.on_look))
             elif path.suffix.lower() in VIEWED:
-                pictures.append(ModelCard(path))
+                pictures.append(ModelCard(path, self.chat.on_model))
             else:
                 card = FileCard(path)
                 card.set_size_request(290, -1)
@@ -217,11 +217,11 @@ class Answer(Gtk.Box):
 
 
 class ChatView(Gtk.Stack):
-    def __init__(self, on_words: Callable[[str], None], on_setup: Callable, on_look: Callable[[Path], None]):
+    def __init__(self, on_words: Callable[[str], None], on_setup: Callable, on_look: Callable[[Path], None], on_model: Callable[[Path], None]):
         """`on_words` puts words the user picked in the chat into the message being written,
-        `on_look` shows a photo or picture large."""
+        `on_look` shows a photo or picture large, `on_model` a model over the photos."""
         super().__init__(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE)
-        self.on_words, self.on_setup, self.on_look = on_words, on_setup, on_look
+        self.on_words, self.on_setup, self.on_look, self.on_model = on_words, on_setup, on_look, on_model
         self.session: Optional[Session] = None
         self._handlers: list = []
         self._live: Optional[Answer] = None

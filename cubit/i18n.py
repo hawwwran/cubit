@@ -64,6 +64,13 @@ CS = {
     "Try again": "Zkusit znovu", "Cubit was closed before the work was finished": "Cubit se zavřel dřív, než byla práce hotová",
     # results
     "Save a copy": "Uložit kopii", "Open": "Otevřít", "Click to enlarge": "Kliknutím zvětšíš", "Saved as {name}": "Uloženo jako {name}",
+    "Show in photos": "Ukázat na fotkách", "The model over the photos, where the real thing stands": "Model přes fotky, na místě skutečné věci",
+    "This project has no photos": "Tenhle projekt nemá fotky", "The agent is still working. Try it when it is done.": "Agent ještě pracuje. Zkus to, až bude hotový.",
+    "Find where the model {name} stands in the photos, so that I can see it over them.": "Najdi, kde na fotkách stojí model {name}, ať ho vidím přes ně.",
+    "The model over the photo (Space)": "Model přes fotku (mezerník)", "Outline": "Obrys", "Only the edges of the model (O)": "Jen hrany modelu (O)", "Opacity": "Krytí",
+    "Find its place": "Najít jeho místo", "The agent works it out from what it measured": "Agent ho zjistí z toho, co naměřil", "Loading the model": "Načítám model",
+    "It is not known yet where this model stands in the photos.": "Zatím se neví, kde tenhle model na fotkách stojí.",
+    "It is not known where the model stands in this photo.": "Neví se, kde model stojí na téhle fotce.",
     "Previous": "Předchozí", "Next": "Další", "This picture cannot be shown": "Tenhle obrázek nejde zobrazit",
     "Measure": "Měřit", "Cut": "Řez", "Sizes, distances and angles (M)": "Rozměry, vzdálenosti a úhly (M)", "See inside (C)": "Podívat se dovnitř (C)", "Reading the shapes": "Rozpoznávám tvary",
     "Point at an edge, a face or a round part": "Ukaž na hranu, plochu nebo kulatou část",
@@ -84,7 +91,7 @@ CS = {
     "Picture": "Obrázek", "File": "Soubor",
     # what the agent is doing
     "Thinking": "Přemýšlím", "Getting started": "Začínám", "Reading how the cubes work": "Čtu si, jak fungují kostky", "Looking for cubes in the photos": "Hledám kostky na fotkách",
-    "Finding exact points": "Hledám přesné body", "Measuring": "Měřím", "Calculating dimensions": "Počítám rozměry", "Drawing a preview": "Kreslím náhled",
+    "Finding exact points": "Hledám přesné body", "Measuring": "Měřím", "Calculating dimensions": "Počítám rozměry", "Finding the model in the photos": "Hledám místo modelu na fotkách", "Drawing a preview": "Kreslím náhled",
     "Building the 3D model": "Stavím 3D model", "Drawing the plan": "Kreslím plán", "Preparing the results": "Připravuji výsledky",
     "Looking at the photos": "Prohlížím si fotky", "Looking at details": "Prohlížím si detaily", "Working": "Pracuji", "Writing": "Píšu",
     "Stopping": "Zastavuji",

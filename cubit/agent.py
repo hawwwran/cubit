@@ -27,7 +27,7 @@ Nobody can approve a command here, and commands with $ variables, substitutions 
 
 # Tools
 - Python with everything needed (numpy, scipy, OpenCV, Pillow, trimesh, ezdxf, matplotlib, solidcraft): {python}
-- Measuring: {python} {skill}/scripts/cube.py detect|zoom|plane|height|solve
+- Measuring: {python} {skill}/scripts/cube.py detect|zoom|plane|height|solve|place
 - Pictures of results: {python} {toolbox}/render.py MODEL.stl|.3mf|.obj|PLAN.dxf -o PICTURE.png [--views]
 - 3D models: SolidCraft through Python. Build parametric solids in millimetres, then save every format:
 
@@ -51,6 +51,7 @@ Nobody can approve a command here, and commands with $ variables, substitutions 
 2. Look at the photos themselves with {look} before you measure. Find each point with `zoom` and read its pixels off the grid; do not estimate them from the whole photo. This decides the accuracy, so be patient here.
 3. Measure with the script, check its warnings and sigma, and read suspicious points again.
 4. Build the result. Whenever you deliver a model or a plan, also put a picture of it in results/. Look at that picture yourself and fix what is wrong before you finish.
+5. When you have built or changed a 3MF model of something in the photos, run `cube.py place` on it from the project's folder, without -o, and look at its --check picture (keep it in work/). The app then lets the user see the model over the photos. Do it again whenever the 3MF file changes. When the user asks only for the place of a finished model, do not change or export the model.
 
 # How to talk
 You are in a chat, as with a person in a messenger.
@@ -87,6 +88,7 @@ _ACTIVITY = (
     (r"cube\.py\S*\s+zoom", "Finding exact points"),
     (r"cube\.py\S*\s+(plane|height)", "Measuring"),
     (r"cube\.py\S*\s+solve", "Calculating dimensions"),
+    (r"cube\.py\S*\s+place", "Finding the model in the photos"),
     (r"render\.py|\.screenshot\(", "Drawing a preview"),
     (r"solidcraft", "Building the 3D model"),
     (r"ezdxf|\.dxf", "Drawing the plan"),

@@ -14,6 +14,7 @@ from .chat import ChatView, day
 from .composer import Composer
 from .gallery import GalleryPage
 from .i18n import _
+from .overlay import ModelTool
 from .preferences import Preferences
 from .projects import Project, Store, split_question
 from .session import Session
@@ -156,7 +157,7 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(self.banner)
 
         self.composer = Composer()
-        self.chat = ChatView(self.composer.set_words, self.show_setup, self.look_at)
+        self.chat = ChatView(self.composer.set_words, self.show_setup, self.look_at, self.look_at_model)
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda *_a: self.current and self.current.stop())
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -310,6 +311,25 @@ class Window(Adw.ApplicationWindow):
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
             self.views.push(GalleryPage(among if path in among else [path], path))
+
+    def look_at_model(self, model: Path) -> None:
+        """A model over the photos of the project."""
+        project = self.current.project
+        photos = [project.path / name for name in project.photos()]
+        if not photos:
+            self.toast(_("This project has no photos"))
+        elif self.views.get_visible_page() is self.main:
+            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project.path, model, self._find_place)]))
+
+    def _find_place(self, model: Path) -> None:
+        if self.current.running:
+            self.toast(_("The agent is still working. Try it when it is done."))
+            return
+        self.views.pop_to_page(self.main)
+        if self.status and not self.status.ready:
+            self.show_setup()
+            return
+        self._send(None, _("Find where the model {name} stands in the photos, so that I can see it over them.").format(name=model.name), [])
 
     # --- talking
     def _send(self, _composer, text: str, photos: list) -> None:

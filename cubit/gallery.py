@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
@@ -11,6 +11,21 @@ from .i18n import _
 from .widgets import load_texture, open_file, save_copy
 
 SOON, WHOLE = 1600, None  # pixels: shown first, and once there is a reason to look closer
+
+
+class Hand:
+    """What the pointer does over a Canvas besides moving the picture."""
+    busy = False  # a click does something, so two of them do not zoom
+
+    def hover(self, x: float, y: float) -> None: ...
+    def leave(self) -> None: ...
+    def click(self, x: float, y: float) -> None: ...
+
+    def grab(self, _x: float, _y: float) -> bool:
+        """True to be pulled instead of the picture."""
+        return False
+
+    def pull(self, dx: float, dy: float) -> None: ...
 
 
 class Canvas(Gtk.Widget):
@@ -23,16 +38,20 @@ class Canvas(Gtk.Widget):
         self.texture: Optional[Gdk.Texture] = None
         self.zoom, self._middle = 1., (.5, .5)  # 1 = all of it; the place of the picture in the middle
         self._pointer = (0., 0.)
+        self.hand = Hand()
         self._last, self._pinched = (0., 0.), 1.
+        self._dragging = self._pulling = False
         drag = Gtk.GestureDrag(button=0)
         drag.connect("drag-begin", self._drag_begin)
         drag.connect("drag-update", self._drag)
+        drag.connect("drag-end", self._drag_end)
         self.add_controller(drag)
         click = Gtk.GestureClick()
         click.connect("pressed", self._pressed)
         self.add_controller(click)
         motion = Gtk.EventControllerMotion()
-        motion.connect("motion", lambda _c, x, y: setattr(self, "_pointer", (x, y)))
+        motion.connect("motion", self._hover)
+        motion.connect("leave", lambda *_a: self.hand.leave())
         self.add_controller(motion)
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         scroll.connect("scroll", self._scroll)
@@ -81,9 +100,12 @@ class Canvas(Gtk.Widget):
         self._changed()
 
     def _changed(self) -> None:
-        self.set_cursor(Gdk.Cursor.new_from_name("grab" if self.zoom > 1 else "default"))
+        self.point()
         self.queue_draw()
         self.emit("moved")
+
+    def point(self) -> None:
+        self.set_cursor(Gdk.Cursor.new_from_name("crosshair" if self.hand.busy else "grab" if self.zoom > 1 else "default"))
 
     def do_size_allocate(self, _width, _height, _baseline) -> None:
         GLib.idle_add(lambda: self.emit("moved") and False)  # not while GTK is still laying out
@@ -95,12 +117,26 @@ class Canvas(Gtk.Widget):
                                            Graphene.Rect().init(*frame))
 
     # --- the pointer
-    def _drag_begin(self, gesture, _x: float, _y: float) -> None:
+    def _hover(self, _controller, x: float, y: float) -> None:
+        self._pointer = (x, y)
+        if not self._dragging:
+            self.hand.hover(x, y)
+
+    def _drag_begin(self, gesture, x: float, y: float) -> None:
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)  # or a finger would swipe the page away
-        self._last = (0., 0.)
+        self._last, self._dragging = (0., 0.), False
         self.grab_focus()
+        self._pulling = gesture.get_current_button() <= 1 and self.hand.grab(x, y)
 
     def _drag(self, _gesture, x: float, y: float) -> None:
+        if not self._dragging:
+            if abs(x) < 4 and abs(y) < 4:
+                return  # may still be a click
+            self._dragging = True
+            self.hand.leave()
+        if self._pulling:
+            self.hand.pull(x, y)
+            return
         dx, dy = x - self._last[0], y - self._last[1]
         self._last = (x, y)
         frame = self.frame()
@@ -110,8 +146,14 @@ class Canvas(Gtk.Widget):
             self._middle = (self.get_width() / 2 - left - dx) / w, (self.get_height() / 2 - top - dy) / h
             self._changed()
 
+    def _drag_end(self, gesture, x: float, y: float) -> None:
+        if not self._dragging and gesture.get_current_button() <= 1:
+            _found, left, top = gesture.get_start_point()
+            self.hand.click(left + x, top + y)
+        self._dragging = self._pulling = False
+
     def _pressed(self, _gesture, count: int, x: float, y: float) -> None:
-        if count == 2:
+        if count == 2 and not self.hand.busy:
             self.reset() if self.zoom > 1 else self.closer(4, (x, y))
 
     def _scroll(self, controller, _dx: float, dy: float) -> bool:
@@ -124,10 +166,37 @@ class Canvas(Gtk.Widget):
         self._pinched = scale
 
 
-class GalleryPage(Adw.NavigationPage):
-    def __init__(self, photos: List[Path], first: Path):
+class Tool(Hand):
+    """Something to do with the photos: a button over them, and a row below while it is on."""
+    alone = False  # it needs the pointer, which only one tool can have
+
+    def __init__(self, icon: str, label: str, tip: str):
+        self.page: Optional[GalleryPage] = None
+        self.button = Gtk.ToggleButton(child=Adw.ButtonContent(icon_name=icon, label=label), tooltip_text=tip, focus_on_click=False)
+        self.row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+
+    @property
+    def active(self) -> bool:
+        return self.button.get_active()
+
+    def refresh(self) -> None:
+        """Another photo, or the same one elsewhere on the screen, or the tool was turned on or off."""
+
+    def key(self, _name: str) -> bool:
+        return False
+
+    def cancel(self) -> bool:
+        """Takes one step back; False when there is none."""
+        return False
+
+    def close(self) -> None:
+        self.page = None
+
+
+class GalleryPage(Adw.NavigationPage, Hand):
+    def __init__(self, photos: List[Path], first: Path, tools: Sequence[Tool] = ()):
         super().__init__(title=first.name)
-        self.photos, self.index = photos, photos.index(first)
+        self.photos, self.index, self.tools = photos, photos.index(first), tools
         self._closed = self._whole = False
         header = Adw.HeaderBar()
         self.title = Adw.WindowTitle()
@@ -140,7 +209,10 @@ class GalleryPage(Adw.NavigationPage):
 
         self.canvas = Canvas()
         self.canvas.connect("moved", self._moved)
+        self.canvas.hand = self
         self.stage = Gtk.Overlay(child=self.canvas, css_classes=["gallery"])
+        self.layers = Gtk.Overlay(child=Gtk.Box(), can_target=False)  # below the buttons
+        self.stage.add_overlay(self.layers)
         self.trouble = Gtk.Label(label=_("This picture cannot be shown"), visible=False, can_target=False)
         self.stage.add_overlay(self.trouble)
         self.ways = []
@@ -152,6 +224,7 @@ class GalleryPage(Adw.NavigationPage):
             self.ways.append(button)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.append(self.stage)
+        content.append(self._panel())
         content.append(self._strip())
         view = Adw.ToolbarView(content=content)
         view.add_top_bar(header)
@@ -167,6 +240,17 @@ class GalleryPage(Adw.NavigationPage):
     @property
     def photo(self) -> Path:
         return self.photos[self.index]
+
+    def _panel(self) -> Gtk.Widget:
+        bar = Gtk.Box(spacing=6, halign=Gtk.Align.START, valign=Gtk.Align.START, css_classes=["over"], visible=bool(self.tools))
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["tools"], visible=False)
+        for tool in self.tools:
+            tool.page = self
+            bar.append(tool.button)
+            self.panel.append(tool.row)
+            tool.button.connect("toggled", self._toggled, tool)
+        self.stage.add_overlay(bar)
+        return Adw.Clamp(maximum_size=480, child=self.panel, css_classes=["strip"])
 
     def _strip(self) -> Gtk.Widget:
         self.strip = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
@@ -222,7 +306,58 @@ class GalleryPage(Adw.NavigationPage):
                 self.trouble.set_visible(True)
         load_texture(path, size, loaded)
 
+    def go_to(self, photo: Path) -> None:
+        self.go(self.photos.index(photo))
+
+    # --- the tools
+    def add_layer(self, layer: Gtk.Widget) -> None:
+        self.layers.add_overlay(layer)
+
+    @property
+    def _pointing(self) -> Optional[Tool]:
+        return next((tool for tool in self.tools if tool.alone and tool.active), None)
+
+    @property
+    def busy(self) -> bool:
+        return self._pointing is not None
+
+    def _toggled(self, button: Gtk.ToggleButton, tool: Tool) -> None:
+        if tool.alone and button.get_active():
+            for other in self.tools:
+                if other.alone and other is not tool:
+                    other.button.set_active(False)
+        self.canvas.point()
+        self._refresh()
+
+    def _refresh(self) -> None:
+        for tool in self.tools:
+            tool.row.set_visible(tool.active)
+            tool.refresh()
+        self.panel.set_visible(any(tool.active for tool in self.tools))
+
+    def hover(self, x: float, y: float) -> None:
+        if self._pointing:
+            self._pointing.hover(x, y)
+
+    def leave(self) -> None:
+        if self._pointing:
+            self._pointing.leave()
+
+    def click(self, x: float, y: float) -> None:
+        if self._pointing:
+            self._pointing.click(x, y)
+
+    def grab(self, x: float, y: float) -> bool:
+        self._held = next((tool for tool in self.tools if tool.active and tool.grab(x, y)), None)
+        return bool(self._held)
+
+    def pull(self, dx: float, dy: float) -> None:
+        self._held.pull(dx, dy)
+
     def _moved(self, *_args) -> None:
+        if self._closed:
+            return
+        self._refresh()
         if self.canvas.zoom > 1 and self.canvas.texture and not self._whole:
             self._whole = True
             self._load(self.photo, WHOLE)
@@ -237,6 +372,8 @@ class GalleryPage(Adw.NavigationPage):
     def _hidden(self, *_args) -> None:
         self._closed = True
         self.canvas.show(None)
+        for tool in self.tools:
+            tool.close()
 
     def close(self) -> None:
         views = self.get_ancestor(Adw.NavigationView)
@@ -247,8 +384,9 @@ class GalleryPage(Adw.NavigationPage):
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
             return False
         name = Gdk.keyval_name(key) or ""
-        if isinstance(self.get_root().get_focus(), Gtk.Range) and name in ("Left", "Right", "Home", "End"):
-            return False
+        plain = name.lower() if len(name) == 1 else name
+        if plain == "Escape" and any(tool.cancel() for tool in self.tools if tool.active) or any(tool.key(plain) for tool in self.tools):
+            return True
         action = {
             "Left": lambda: self.go(self.index - 1), "Right": lambda: self.go(self.index + 1),
             "Home": lambda: self.go(0), "End": lambda: self.go(len(self.photos) - 1), "Escape": self.close,

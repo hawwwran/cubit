@@ -231,7 +231,7 @@ class PhotoMeasure(Tool):
     @staticmethod
     def _mark(measured: Measured, camera: Camera, sure: Optional[float], strong: bool) -> Mark:
         ends, size = measured.ends(camera), measured.size(camera)
-        text = "" if size is None else written(size, sure) if sure is not None else number(size, 0) + " mm"
+        text = "" if not size else written(size, sure) if sure is not None else number(size, 0) + " mm"
         return Mark(tuple(map(Point, ends)), ends if len(ends) == 2 else (), text, None, strong)
 
     def _tell(self, shot: Optional[Shot]) -> None:

@@ -41,6 +41,27 @@ class Place(NamedTuple):
         return add(tuple(dot(row, point) for row in self.turn), self.shift)
 
 
+class Stand(NamedTuple):
+    """Where a person put a model: the middle of its base, and its turn in degrees."""
+    x: float = 0.
+    y: float = 0.
+    turn: float = 0.
+    lift: float = 0.
+
+    @classmethod
+    def read(cls, values) -> Optional[Stand]:
+        try:
+            return cls(*_numbers(values, 4))
+        except (ValueError, TypeError):
+            return None
+
+    def place(self, low: Vector, high: Vector) -> Place:
+        c, s = math.cos(math.radians(self.turn)), math.sin(math.radians(self.turn))
+        turn = (c, -s, 0.), (s, c, 0.), (0., 0., 1.)
+        base = (low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]
+        return Place(turn, add((self.x, self.y, self.lift), tuple(dot(row, base) for row in turn), -1))
+
+
 class Camera(NamedTuple):
     """A point p of the world is at q = turn · p + shift for the camera, which looks along z with
     y down, and at focus · q / z from the middle of the photo."""
@@ -76,12 +97,12 @@ class Camera(NamedTuple):
         x, y, z = add(tuple(dot(row, point) for row in self.turn), self.shift)
         return self.focus * x / z + (self.size[0] - 1) / 2, self.focus * y / z + (self.size[1] - 1) / 2
 
-    def ground(self, spot: Spot) -> Optional[Vector]:
-        """The place on the floor (or table) seen there; None at the horizon and above it."""
+    def ground(self, spot: Spot, level: float = 0.) -> Optional[Vector]:
+        """The place on the floor (or table) seen there, or this high above it; None at the horizon and above it."""
         ray, eye = self._ray(spot), self.eye
-        if eye[2] <= 0 or ray[2] > -.01:
+        if eye[2] <= level or ray[2] > -.01:
             return None
-        return add(eye, ray, -eye[2] / ray[2])
+        return add(eye, ray, (level - eye[2]) / ray[2])
 
     def height(self, foot: Vector, spot: Spot) -> Optional[float]:
         """How high above the foot the place seen there is, when it is right over it."""
@@ -91,6 +112,17 @@ class Camera(NamedTuple):
         if away < 1e-4 or dot(off, ray) - ray[2] * off[2] <= 0:
             return None
         return (ray[2] * dot(off, ray) - off[2]) / away
+
+
+def beside_the_cube(camera: Camera, low: Vector, high: Vector) -> Stand:
+    """On the side where there is more of the photo, and no further than its edge."""
+    away = 100 + math.hypot(high[0] - low[0], high[1] - low[1]) / 2
+    side = unit((camera.turn[0][0], camera.turn[0][1], 0.))
+    if camera.spot((0., 0., 0.))[0] > camera.size[0] / 2:
+        away = -away
+    while abs(away) > 1 and not all(.1 * size < p < .9 * size for p, size in zip(camera.spot((side[0] * away, side[1] * away, 0.)), camera.size)):
+        away *= .7
+    return Stand(side[0] * away, side[1] * away)
 
 
 class Shot(NamedTuple):
@@ -123,9 +155,16 @@ class View:
 
     def __init__(self, camera: Camera, frame: Rect, low: Vector, high: Vector):
         self.camera, self.frame, self.bend = camera, frame, camera.bend
+        self.box = tuple(zip(low, high))
         depths = [dot(camera.turn[2], (x, y, z)) + camera.shift[2] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
         self.far = max(max(depths) * 1.1, 2.)
         self.near = max(min(depths) * .9, self.far / 2000)
+
+    def covers(self, x: float, y: float) -> bool:
+        """Whether the place in the widget is about where the model is."""
+        look = self.look()
+        places = [look.project((a, b, c)) for a in self.box[0] for b in self.box[1] for c in self.box[2]]
+        return all(min(p[i] for p in places) <= v <= max(p[i] for p in places) for i, v in enumerate((x, y)))
 
     @property
     def scale(self) -> float:

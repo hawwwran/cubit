@@ -20,7 +20,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
   window, to turn, move and zoom.
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
 - **The model in the photos:** the 3MF model drawn over the real thing in each measured photo, more
-  or less transparent or only its outline, to see whether it is right.
+  or less transparent or only its outline, to see whether it is right. In a photo of another place, with
+  the cube in it, the model can be put where it should stand.
 - **Measuring on a photo:** two clicks give a distance on the surface the cube stands on, or a height
   above it, with how exact it is.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,

@@ -117,6 +117,17 @@ class Project:
         """The pictures among the results."""
         return [name for name in self._told("files") if Path(name).suffix.lower() in IMAGE_TYPES]
 
+    def stands(self, model: str) -> Dict[str, List[float]]:
+        """Where the user put a model in photos: the photo, and what placing.Stand holds."""
+        kept = self.extra.get("stands")
+        kept = kept.get(model) if isinstance(kept, dict) else None
+        return dict(kept) if isinstance(kept, dict) else {}
+
+    def keep_stands(self, model: str, stands: Dict[str, List[float]]) -> None:
+        kept = self.extra.get("stands")
+        self.extra["stands"] = {**(kept if isinstance(kept, dict) else {}), model: stands}
+        self.save()
+
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()
         if self.path.resolve() in target.parents:

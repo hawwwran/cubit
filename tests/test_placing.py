@@ -84,6 +84,30 @@ class Placing(unittest.TestCase):
         for x, y in zip(place.out(moved.eye), (900., -1200., 1100.)):
             self.assertAlmostEqual(x, y, 6)
 
+    def test_a_model_put_by_hand(self):
+        low, high = (10., 20., -5.), (30., 60., 45.)
+        place = placing.Stand(100., 200., 90., 7.).place(low, high)
+        for a, b in zip(place.out((20., 40., -5.)), (100., 200., 7.)):  # the middle of its base
+            self.assertAlmostEqual(a, b)
+        for a, b in zip(place.out((30., 40., -5.)), (100., 210., 7.)):
+            self.assertAlmostEqual(a, b)
+        c = camera()
+        for a, b in zip(c.ground(c.spot((5., 6., 70.)), 70.), (5., 6., 70.)):
+            self.assertAlmostEqual(a, b, 6)
+        view = placing.View(c.of(place), (0., 0., 400., 300.), low, high)
+        x, y = (p / 10 for p in c.spot((100., 200., 20.)))
+        self.assertTrue(view.covers(x, y))
+        self.assertFalse(view.covers(x + 60, y))
+        for bad in (None, [], [1, 2, 3], ["a", 1, 2, 3], {"x": 1}, [1, 2, 3, float("inf")]):
+            self.assertIsNone(placing.Stand.read(bad), bad)
+
+    def test_a_model_first_stands_in_the_photo(self):
+        for c in (camera(), camera(target=(500., 300., 0.)), camera(target=(-500., -300., 0.))):
+            for half in (50., 1500., 20000.):
+                stand = placing.beside_the_cube(c, (-half, -half, 0.), (half, half, 10.))
+                self.assertTrue(all(0 < p < size for p, size in zip(c.spot((stand.x, stand.y, 0.)), c.size)))
+        self.assertGreater(math.hypot(stand.x, stand.y), 50)
+
     def test_placement_belongs_to_one_version_of_the_model(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)

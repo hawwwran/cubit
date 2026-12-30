@@ -69,6 +69,17 @@ class Projects(Scratch):
         os.symlink("/etc/passwd", p.path / "results/link")
         self.assertEqual(projects.new_files(before, p.results()), ["results/table.png", "results/table.stl"])
 
+    def test_where_models_were_put(self):
+        store = projects.Store(self.dir / "p")
+        project = store.create("Room")
+        self.assertEqual(project.stands("a.3mf"), {})
+        project.keep_stands("a.3mf", {"photos/a.jpg": [1., 2., 3., 4.]})
+        project.keep_stands("b.3mf", {})
+        again = store.load(project.path)
+        self.assertEqual((again.stands("a.3mf"), again.stands("b.3mf")), ({"photos/a.jpg": [1., 2., 3., 4.]}, {}))
+        again.extra["stands"] = [1]
+        self.assertEqual(again.stands("a.3mf"), {})
+
     def test_photos_in_the_order_of_the_chat(self):
         project = projects.Store(self.dir).create("Order")
         for name in ("photos/a.jpg", "photos/b.jpg", "photos/c.jpg", "results/p.png", "results/m.3mf"):

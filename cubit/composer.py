@@ -6,12 +6,12 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk
+from gi.repository import Gdk, GLib, GObject, Gtk
 
 from . import detect
 from .i18n import _
 from .projects import Project, photo_paths
-from .widgets import Photo, toast
+from .widgets import Photo, choose_photos, toast
 
 
 class Composer(Gtk.Box):
@@ -142,22 +142,7 @@ class Composer(Gtk.Box):
         threading.Thread(target=copy, daemon=True).start()
 
     def choose(self, *_args) -> None:
-        kinds = Gtk.FileFilter(name=_("Photos"))
-        for kind in ("image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "image/tiff"):
-            kinds.add_mime_type(kind)
-        for ext in ("heic", "heif"):
-            kinds.add_suffix(ext)
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(kinds)
-        dialog = Gtk.FileDialog(title=_("Add photos"), filters=filters)
-
-        def chosen(source, result):
-            try:
-                files = source.open_multiple_finish(result)
-            except GLib.Error:
-                return
-            self.add_files([Path(f.get_path()) for f in files if f.get_path()])
-        dialog.open_multiple(self.get_root(), None, chosen)
+        choose_photos(self, self.add_files)
 
     # --- sending
     def _refresh(self, *_args) -> None:

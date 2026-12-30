@@ -52,6 +52,27 @@ def in_background(work: Callable, done: Callable) -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+def choose_photos(widget: Gtk.Widget, done: Callable[[List[Path]], None]) -> None:
+    kinds = Gtk.FileFilter(name=_("Photos"))
+    for kind in ("image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "image/tiff"):
+        kinds.add_mime_type(kind)
+    for ext in ("heic", "heif"):
+        kinds.add_suffix(ext)
+    filters = Gio.ListStore.new(Gtk.FileFilter)
+    filters.append(kinds)
+    dialog = Gtk.FileDialog(title=_("Add photos"), filters=filters)
+
+    def chosen(source, result):
+        try:
+            files = source.open_multiple_finish(result)
+        except GLib.Error:
+            return
+        paths = [Path(f.get_path()) for f in files if f.get_path()]
+        if paths:
+            done(paths)
+    dialog.open_multiple(widget.get_root(), None, chosen)
+
+
 def load_texture(path: Path, size: Optional[int], done: Callable[[Optional[Gdk.Texture]], None]) -> None:
     """Loads a picture scaled to `size`, or as it is, off the main thread; done(None) when it cannot be shown."""
     def work():

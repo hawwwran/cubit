@@ -175,6 +175,7 @@ class Tool(Hand):
         self.page: Optional[GalleryPage] = None
         self.button = Gtk.ToggleButton(child=Adw.ButtonContent(icon_name=icon, label=label), tooltip_text=tip, focus_on_click=False)
         self.row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.extra: List[Gtk.Widget] = []  # more buttons, after those of all the tools
 
     @property
     def active(self) -> bool:
@@ -219,7 +220,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.ways = []
         for icon, tip, step, side in (("go-previous-symbolic", _("Previous"), -1, Gtk.Align.START), ("go-next-symbolic", _("Next"), 1, Gtk.Align.END)):
             button = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["osd", "circular", "way"], halign=side, valign=Gtk.Align.CENTER,
-                                focus_on_click=False, visible=len(photos) > 1)
+                                focus_on_click=False)
             button.connect("clicked", lambda _b, s=step: self.go(self.index + s))
             self.stage.add_overlay(button)
             self.ways.append(button)
@@ -250,6 +251,8 @@ class GalleryPage(Adw.NavigationPage, Hand):
             bar.append(tool.button)
             self.panel.append(tool.row)
             tool.button.connect("toggled", self._toggled, tool)
+        for widget in (widget for tool in self.tools for widget in tool.extra):
+            bar.append(widget)
         self.stage.add_overlay(bar)
         return Adw.Clamp(maximum_size=480, child=self.panel, css_classes=["strip"])
 
@@ -258,7 +261,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
         for index, path in enumerate(self.photos):
             self.strip.append(self._thumbnail(index, path))
         self.scroll = Gtk.ScrolledWindow(child=self.strip, vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
-                                         visible=len(self.photos) > 1, css_classes=["strip"])
+                                         css_classes=["strip"])
         return self.scroll
 
     def _thumbnail(self, index: int, path: Path) -> Gtk.Widget:
@@ -286,6 +289,8 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.title.set_subtitle(f"{index + 1} / {len(self.photos)}" if len(self.photos) > 1 else "")
         for button, more in zip(self.ways, (index > 0, index < len(self.photos) - 1)):
             button.set_sensitive(more)
+            button.set_visible(len(self.photos) > 1)
+        self.scroll.set_visible(len(self.photos) > 1)
         self.trouble.set_visible(False)
         self.canvas.show(None)
         for i, thumb in enumerate(self.strip):
@@ -310,9 +315,14 @@ class GalleryPage(Adw.NavigationPage, Hand):
     def go_to(self, photo: Path) -> None:
         self.go(self.photos.index(photo))
 
+    def add(self, photo: Path) -> None:
+        self.photos.append(photo)
+        self.strip.append(self._thumbnail(len(self.photos) - 1, photo))
+        self.go(len(self.photos) - 1)
+
     # --- the tools
-    def add_layer(self, layer: Gtk.Widget) -> None:
-        self.layers.add_overlay(layer)
+    def add_layer(self, layer: Gtk.Widget, lowest: bool = False) -> None:
+        self.layers.set_child(layer) if lowest else self.layers.add_overlay(layer)
 
     @property
     def _pointing(self) -> Optional[Tool]:
@@ -385,6 +395,10 @@ class GalleryPage(Adw.NavigationPage, Hand):
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
             return False
         name = Gdk.keyval_name(key) or ""
+        if isinstance(self.get_root().get_focus(), Gtk.Text):  # a number is being written
+            if name == "Escape":
+                self.canvas.grab_focus()
+            return name == "Escape"
         plain = name.lower() if len(name) == 1 else name
         if plain == "Escape" and any(tool.cancel() for tool in self.tools if tool.active) or any(tool.key(plain) for tool in self.tools):
             return True

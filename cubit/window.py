@@ -320,9 +320,9 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project.path, model, self._find_place), PhotoMeasure()]))
+            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project, model, self._find_place), PhotoMeasure()]))
 
-    def _find_place(self, model: Path) -> None:
+    def _find_place(self, model: Path, photo: str) -> None:
         if self.current.running:
             self.toast(_("The agent is still working. Try it when it is done."))
             return
@@ -330,7 +330,9 @@ class Window(Adw.ApplicationWindow):
         if self.status and not self.status.ready:
             self.show_setup()
             return
-        self._send(None, _("Find where the model {name} stands in the photos, so that I can see it over them.").format(name=model.name), [])
+        text = _("Find where the model {name} stands in the photo {photo} too, so that I can see it over it.") if photo else \
+            _("Find where the model {name} stands in the photos, so that I can see it over them.")
+        self._send(None, text.format(name=model.name, photo=photo), [])
 
     # --- talking
     def _send(self, _composer, text: str, photos: list) -> None:

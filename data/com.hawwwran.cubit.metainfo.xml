@@ -85,6 +85,14 @@
   </screenshots>
 
   <releases>
+    <release version="0.2.0" date="2026-12-30T09:06:55Z">
+      <description>
+        <ul>
+          <li>3MF models among the results now show a picture in their colours in the chat; other model formats still appear as file cards.</li>
+          <li>Click a 3MF model's picture to open it in 3D over the whole window: drag to turn it, scroll to zoom, hold Shift and drag to move it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-30T07:21:43Z">
       <description>
         <ul>

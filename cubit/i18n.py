@@ -64,6 +64,9 @@ CS = {
     "Try again": "Zkusit znovu", "Cubit was closed before the work was finished": "Cubit se zavřel dřív, než byla práce hotová",
     # results
     "Save a copy": "Uložit kopii", "Open": "Otevřít", "Click to enlarge": "Kliknutím zvětšíš", "Saved as {name}": "Uloženo jako {name}",
+    "View in 3D": "Zobrazit ve 3D", "Reset the view": "Vrátit pohled", "Open in another application": "Otevřít v jiné aplikaci",
+    "Drag to turn · scroll to zoom · Shift and drag to move": "Tažením otáčíš · kolečkem přibližuješ · se Shiftem posouváš",
+    "This model cannot be read": "Tenhle model se nedá přečíst", "This computer cannot show 3D models": "Tenhle počítač neumí zobrazit 3D modely",
     "Could not save: {error}": "Nepodařilo se uložit: {error}",
     "No application can open this file. Save a copy and open it yourself.": "Tenhle soubor tu nemá co otevřít. Ulož si kopii a otevři ji jinde.",
     "3D model for printing": "3D model pro tisk", "3D model for CAD": "3D model pro CAD", "SolidCraft design": "Návrh pro SolidCraft",

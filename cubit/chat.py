@@ -14,6 +14,7 @@ from . import agent, detect
 from .i18n import _, steps
 from .projects import IMAGE_TYPES, split_answers, split_question
 from .session import INTERRUPTED, Session
+from .viewer import VIEWED, ModelCard
 from .widgets import FileCard, Photo, PhotoGrid, Preview, RichText, hug
 
 IDEAS = (
@@ -146,6 +147,8 @@ class Answer(Gtk.Box):
                 continue
             if path.suffix.lower() in IMAGE_TYPES:
                 pictures.append(Preview(path))
+            elif path.suffix.lower() in VIEWED:
+                pictures.append(ModelCard(path))
             else:
                 card = FileCard(path)
                 card.set_size_request(290, -1)

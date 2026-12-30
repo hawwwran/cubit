@@ -7,7 +7,7 @@ GTK 4 / libadwaita app in Python; `README.md` says what it does and which file d
   commands leave the sandbox), and no settings sources, writable folders or MCP servers for either.
   `tests/test_core.py` checks this. After a Codex update, look at `codex features list` for new ways out.
 - What differs between the agents stays in their two modules, behind the interface in `agents.py`.
-- No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `agents.py`, `claude.py`, `codex.py`, `toolbox.py`, `markup.py`, `host.py`.
+- No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `agents.py`, `claude.py`, `codex.py`, `toolbox.py`, `markup.py`, `mesh.py`, `scene.py`, `host.py`.
 - English is the main language: file names, code, comments, the skill. Czech is a localization and lives in
   `i18n.py`, `[cs]` entries in `data/` and `*.cs.md`; what changes in English changes there too.
 - Every text the user sees goes through `_()` and has a Czech line in `i18n.py`.

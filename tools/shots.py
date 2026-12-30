@@ -36,6 +36,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib  # noqa: E402
 
 from cubit import app as app_module, settings  # noqa: E402
+from cubit.viewer import ModelPage  # noqa: E402
 
 width, height = map(int, os.environ.get("SHOT_SIZE", "1180x820").split("x"))
 settings.save({**settings.load(), "agent": os.environ.get("SHOT_AGENT", ""),
@@ -95,6 +96,12 @@ def run(_app):
         shot("chat-up")
         adjustment.set_value(adjustment.get_value() + 340)
         shot("result")
+    if "model" in scenes:  # needs a 3MF in FAKE_RESULTS and the scene compose or chat
+        folder = window.current.project.path / "results"
+        window.views.push(ModelPage(next(folder.glob("*.3mf"))))
+        spin(3)
+        shot("model")
+        window.views.pop()
     if "question" in scenes:
         window.current.send("Now add a shelf under the top, please." if english else "Přidej tam prosím ještě polici pod desku.", [])
         while window.current.running:

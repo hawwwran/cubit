@@ -55,3 +55,11 @@ row:selected .waiting { color: inherit; }
 .idea { border-radius: 16px; padding: 14px 16px; }
 
 flowboxchild { padding: 0; }
+
+/* Neutral and not too dark or light, so that both black and white models stand out. */
+.stage { background: linear-gradient(to bottom, mix(@window_bg_color, #9aa5a8, .12), mix(@window_bg_color, #9aa5a8, .5)); }
+.model { border-radius: 14px; border: 1px solid alpha(currentColor, .1); }
+.model > .stage { border-radius: 0; padding: 0; }
+.model > .stage:hover { filter: brightness(1.03); }
+.model > .file { border-radius: 0; border-width: 1px 0 0 0; }
+.hint { font-size: .85em; opacity: .65; margin: 14px; }

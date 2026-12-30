@@ -7,12 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from cubit import agent, agents, claude, codex, host, markup, projects, settings, toolbox  # noqa: E402
+from cubit import agent, agents, claude, codex, host, markup, mesh, projects, scene, settings, toolbox  # noqa: E402
 
 
 class Scratch(unittest.TestCase):
@@ -196,6 +197,92 @@ class Markup(unittest.TestCase):
         text = "# A\n**b** `c`\n\n| a | b |\n|---|---|\n| 1 | 2 |\n```\nx\n```\n1. k"
         for n in range(len(text) + 1):
             markup.parse(text[:n])
+
+
+class Models(Scratch):
+    CORNERS = [(x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1)]
+    SIDES = ["0 2 3", "0 3 1", "4 5 7", "4 7 6", "0 1 5", "0 5 4", "2 6 7", "2 7 3", "0 4 6", "0 6 2", "1 3 7", "1 7 5"]
+
+    def box(self, number, more="", side=""):
+        points = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in self.CORNERS)
+        faces = "".join('<triangle v1="{}" v2="{}" v3="{}"{}/>'.format(*s.split(), side if i == 0 else "") for i, s in enumerate(self.SIDES))
+        return f'<object id="{number}" {more}><mesh><vertices>{points}</vertices><triangles>{faces}</triangles></mesh></object>'
+
+    def write(self, resources, build, unit="millimeter", **others):
+        path = self.dir / "a.3mf"
+        types = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+        with zipfile.ZipFile(path, "w") as package:
+            package.writestr("_rels/.rels", f'<Relationships><Relationship Target="/3D/m.model" Type="{types}"/>'
+                                            '<Relationship Target="/t.png" Type="http://x/metadata/thumbnail"/></Relationships>')
+            package.writestr("3D/m.model", f'<model unit="{unit}" xmlns:m="m" xmlns:p="p"><resources>{resources}</resources><build>{build}</build></model>')
+            for name, content in others.items():
+                package.writestr(name.replace("__", "/") + (".png" if name == "t" else ".model"), content)
+        return path
+
+    def test_sizes_places_and_edges(self):
+        model = mesh.load(self.write(self.box(1), '<item objectid="1"/><item objectid="1" transform="2 0 0 0 1 0 0 0 1 3 0 0"/>', "inch"))
+        self.assertEqual([round(s, 3) for s in model.size], [127, 25.4, 25.4])
+        self.assertEqual((len(model.points), len(model.normals), len(model.colors)), (2 * 12 * 9,) * 3)
+        self.assertEqual(len(model.edges), 2 * 12 * 6)  # not the diagonals of the sides
+        self.assertEqual(set(zip(*[iter(model.colors)] * 3)), {mesh.DEFAULT_COLOR})
+
+    def test_a_curve_has_no_edges_inside(self):
+        import math
+        ring = [(math.cos(a * math.pi / 18), math.sin(a * math.pi / 18), z) for a in range(36) for z in (0, 1)]
+        points = "".join('<vertex x="{}" y="{}" z="{}"/>'.format(*p) for p in ring)
+        faces = "".join(f'<triangle v1="{a}" v2="{(a + 2) % 72}" v3="{a + 1}"/><triangle v1="{a + 1}" v2="{(a + 2) % 72}" v3="{(a + 3) % 72}"/>' for a in range(0, 72, 2))
+        model = mesh.load(self.write(f'<object id="1"><mesh><vertices>{points}</vertices><triangles>{faces}</triangles></mesh></object>', '<item objectid="1"/>'))
+        self.assertEqual(len(model.edges) // 6, 72)  # the two rims
+
+    def test_colors(self):
+        look = '<basematerials id="5"><base name="a" displaycolor="#102030"/><base name="b" displaycolor="#FF0000FF"/></basematerials>' \
+               '<m:colorgroup id="6"><m:color color="#00FF00"/><m:color color="#0000FF"/></m:colorgroup>'
+        colors = lambda more, side: list(zip(*[iter(mesh.load(self.write(look + self.box(1, more, side), '<item objectid="1"/>')).colors)] * 3))  # noqa: E731
+        found = colors('pid="5" pindex="0"', ' pid="5" p1="1"')
+        self.assertEqual((found[0], found[3]), ((255, 0, 0), (16, 32, 48)))
+        self.assertEqual(colors('pid="5"', ' pid="6" p1="0" p2="1" p3="0"')[:4], [(0, 255, 0), (0, 0, 255), (0, 255, 0), (16, 32, 48)])
+        self.assertEqual(colors("", ' pid="99" p1="0"')[0], mesh.DEFAULT_COLOR)
+
+    def test_components_in_another_part(self):
+        other = f"<model><resources>{self.box(7)}</resources></model>"
+        whole = '<object id="1"><components><component p:path="/3D/o.model" objectid="7" transform="1 0 0 0 1 0 0 0 1 0 0 5"/></components></object>'
+        model = mesh.load(self.write(whole, '<item objectid="1" transform="0 1 0 -1 0 0 0 0 2 10 0 0"/>', **{"3D__o": other}))
+        self.assertEqual((model.low, model.high), ([9, 0, 10], [10, 1, 12]))
+
+    def test_damaged_files(self):
+        self.assertEqual(mesh.thumbnail(self.write("", "", t=b"picture")), b"picture")
+        self.assertIsNone(mesh.thumbnail(self.write("", "")))
+        loop = '<object id="1"><components><component objectid="1"/></components></object>'
+        bad = '<object id="1"><mesh><vertices/><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>'
+        for resources, build in (("", ""), ("", '<item objectid="1"/>'), (loop, '<item objectid="1"/>'), (bad, '<item objectid="1"/>'), ("<vertex/>", "")):
+            with self.assertRaises(mesh.Unreadable):
+                mesh.load(self.write(resources, build))
+        path = self.dir / "b.3mf"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("_rels/.rels", "<Relationships>" + "x" * 500 + "</Relationships>")
+        packed = bytearray(path.read_bytes())
+        packed[41:44] = b"\xff\xff\xff"  # inside the compressed data
+        path.write_bytes(packed)
+        self.assertIsNone(mesh.thumbnail(path))
+        with self.assertRaises(mesh.Unreadable):
+            mesh.load(path)
+        path.write_text("no")
+        self.assertIsNone(mesh.thumbnail(path))
+        with self.assertRaises(mesh.Unreadable):
+            mesh.load(path)
+
+    def test_the_whole_model_is_in_view(self):
+        camera = scene.Camera([0, 0, 0], [100, 20, 5])
+        for width, height in ((800, 600), (300, 900)):
+            for _step in range(12):
+                camera.turn(.7, .4)
+                view, projection = camera.matrices(width, height)
+                times = lambda m, v: [sum(m[c * 4 + r] * v[c] for c in range(4)) for r in range(4)]  # noqa: E731
+                for x in (0, 100):
+                    for y in (0, 20):
+                        for z in (0, 5):
+                            out = times(projection, times(view, (x, y, z, 1)))
+                            self.assertLess(max(map(abs, out[:3])), out[3])
 
 
 class Toolbox(Scratch):

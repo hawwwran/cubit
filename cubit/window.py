@@ -83,7 +83,10 @@ class Window(Adw.ApplicationWindow):
 
         self.toasts = Adw.ToastOverlay()
         self.split = Adw.OverlaySplitView(min_sidebar_width=230, max_sidebar_width=290, sidebar_width_fraction=.26)
-        self.toasts.set_child(self.split)
+        self.main = Adw.NavigationPage(title="Cubit", child=self.split)
+        self.views = Adw.NavigationView()  # a model opens over everything else
+        self.views.add(self.main)
+        self.toasts.set_child(self.views)
         self.set_content(self.toasts)
         narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
         narrow.add_setter(self.split, "collapsed", True)
@@ -229,6 +232,7 @@ class Window(Adw.ApplicationWindow):
         return self.sessions[project.id]
 
     def open(self, project: Project) -> None:
+        self.views.pop_to_page(self.main)
         self.current = self.session(project)
         self.settings["last_project"] = project.id
         self.title.set_title(project.name)

@@ -16,6 +16,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Nothing is lost** when the work fails or Cubit is closed: *Try again* goes on with it.
 - **Results in the chat:** previews inline, models (STEP, STL, 3MF, SolidCraft) and plans
   (DXF) as cards with a save button.
+- **3MF models in 3D:** shown with a picture in their colours; a click opens them over the whole
+  window, to turn, move and zoom.
 - Work goes on in one project while you look at another.
 - Czech on a Czech system, English elsewhere.
 
@@ -85,6 +87,7 @@ someone who sets out to break it.
 | `agents.py` | their common interface, and which one is used |
 | `toolbox.py`, `toolbox/` | the skill, its scripts, `with-solidcraft.sh` that hands the agent the installed SolidCraft, `setup.sh` that checks and prepares the computer, `skill.sh` that puts the skill into the agent |
 | `session.py` | one project's conversation and the run behind it |
+| `mesh.py`, `scene.py`, `viewer.py` | 3MF models: reading them, drawing them with OpenGL, the card and the page that show them |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |
 

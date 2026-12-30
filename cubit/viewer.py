@@ -1,0 +1,253 @@
+"""3D models in the app: a card with a picture in the chat, and a page over the whole window
+where the model can be turned around."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+from typing import Callable, Optional, Union
+
+from gi.repository import Adw, Gdk, GLib, Gtk
+
+from . import mesh
+from .i18n import _
+from .scene import Scene, Unavailable
+from .widgets import FileCard, Scaled, open_file, save_copy
+
+VIEWED = (".3mf",)
+PICTURE = 512
+
+
+def _in_background(work: Callable, done: Callable) -> None:
+    """done(what `work` returned, or None when the model cannot be read), on the main thread."""
+    def run():
+        try:
+            result = work()
+        except mesh.Unreadable as error:
+            print(f"viewer: {error}", file=sys.stderr)
+            result = None
+        GLib.idle_add(lambda: done(result) and False)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _texture(content: Optional[bytes]) -> Optional[Gdk.Texture]:
+    try:
+        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(content)) if content else None
+    except GLib.Error:
+        return None
+
+
+def _drawn(model: mesh.Model) -> Optional[Gdk.Texture]:
+    """A picture of the model as the viewer first shows it."""
+    try:
+        context = Gdk.Display.get_default().create_gl_context()
+        context.realize()
+        context.make_current()
+        scene = Scene(model)
+        pixels = scene.picture(PICTURE)
+        scene.free()
+    except (GLib.Error, Unavailable) as error:
+        print(f"viewer: {error}", file=sys.stderr)
+        return None
+    finally:
+        Gdk.GLContext.clear_current()
+    return Gdk.MemoryTexture.new(PICTURE, PICTURE, Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED, GLib.Bytes.new(pixels), PICTURE * 4)
+
+
+class ModelCard(Gtk.Box):
+    """A model among the results: its picture, which opens the viewer, over the usual file card."""
+
+    def __init__(self, path: Path):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.START, css_classes=["model"], overflow=Gtk.Overflow.HIDDEN)
+        self.path = path
+        self.tile = Gtk.Button(css_classes=["flat", "stage"], tooltip_text=_("View in 3D"), height_request=280)
+        self.tile.connect("clicked", lambda *_a: self.view())
+        self.append(self.tile)
+        self.append(FileCard(path))
+
+        def look() -> Union[Gdk.Texture, mesh.Model]:
+            return _texture(mesh.thumbnail(path)) or mesh.load(path)
+
+        def seen(found):
+            if isinstance(found, mesh.Model):
+                found = _drawn(found)
+            if not found:
+                self.tile.set_visible(False)  # what is left is the usual card
+                return
+            picture = Scaled(found, (420, 270))
+            picture.set_halign(Gtk.Align.CENTER)
+            picture.set_valign(Gtk.Align.CENTER)
+            overlay = Gtk.Overlay(child=picture)
+            overlay.add_overlay(Gtk.Label(label="3D", css_classes=["badge"], halign=Gtk.Align.END, valign=Gtk.Align.END))
+            self.tile.set_child(overlay)
+        _in_background(look, seen)
+
+    def view(self) -> None:
+        views = self.get_ancestor(Adw.NavigationView)
+        if not isinstance(views.get_visible_page(), ModelPage):  # the second half of a double click
+            views.push(ModelPage(self.path))
+
+
+class ModelView(Gtk.GLArea):
+    """The model, turned by dragging, moved with another button or Shift, zoomed by scrolling."""
+
+    def __init__(self, model: mesh.Model, on_failure: Callable[[], None]):
+        super().__init__(hexpand=True, vexpand=True, focusable=True)
+        self.model, self.on_failure = model, on_failure
+        self.scene: Optional[Scene] = None
+        self._last = (0., 0.)
+        self._pinched = 1.
+        self.connect("realize", self._realized)
+        self.connect("unrealize", self._unrealized)
+        self.connect("render", self._render)
+        self.set_cursor(Gdk.Cursor.new_from_name("grab"))
+
+        drag = Gtk.GestureDrag(button=0)
+        drag.connect("drag-begin", self._drag_begin)
+        drag.connect("drag-update", self._drag)
+        drag.connect("drag-end", lambda *_a: self.set_cursor(Gdk.Cursor.new_from_name("grab")))
+        self.add_controller(drag)
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda _g, count, _x, _y: count == 2 and self.reset())
+        self.add_controller(click)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        scroll.connect("scroll", self._scroll)
+        self.add_controller(scroll)
+        pinch = Gtk.GestureZoom()
+        pinch.connect("begin", self._pinch_begin)
+        pinch.connect("scale-changed", self._pinch)
+        self.add_controller(pinch)
+        drag.group(click)  # the drag claims what it gets, or a finger would swipe the page away
+        drag.group(pinch)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key)
+        self.add_controller(keys)
+
+    def _realized(self, *_args) -> None:
+        self.make_current()
+        try:
+            if self.get_error():
+                raise Unavailable(self.get_error().message)
+            self.scene = Scene(self.model)
+        except Unavailable as error:
+            print(f"viewer: {error}", file=sys.stderr)
+            GLib.idle_add(lambda: self.on_failure() and False)
+
+    def _unrealized(self, *_args) -> None:
+        if self.scene:
+            self.make_current()
+            self.scene.free()
+            self.scene = None
+
+    def _render(self, *_args) -> bool:
+        if self.scene:
+            factor = self.get_scale_factor()
+            try:
+                self.scene.draw(self.get_width() * factor, self.get_height() * factor)
+            except Unavailable as error:
+                print(f"viewer: {error}", file=sys.stderr)
+                self.scene = None
+                GLib.idle_add(lambda: self.on_failure() and False)
+        return True
+
+    # --- moving about
+    def _moved(self, what: str, *args) -> None:
+        if self.scene:
+            getattr(self.scene.camera, what)(*args)
+            self.queue_render()
+
+    def reset(self) -> None:
+        self._moved("reset")
+
+    def _drag_begin(self, gesture, *_args) -> None:
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._last = (0., 0.)
+        self.grab_focus()
+        self.set_cursor(Gdk.Cursor.new_from_name("grabbing"))
+
+    def _drag(self, gesture, x: float, y: float) -> None:
+        dx, dy = x - self._last[0], y - self._last[1]
+        self._last = (x, y)
+        if gesture.get_current_button() > 1 or gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK:
+            self._moved("move", dx, dy, self.get_width(), self.get_height())
+        else:
+            self._moved("turn", -dx * .008, dy * .008)
+
+    def _scroll(self, controller, _dx: float, dy: float) -> bool:
+        step = .12 if controller.get_unit() == Gdk.ScrollUnit.WHEEL else .01
+        self._moved("closer", 2.718 ** (-dy * step))
+        return True
+
+    def _pinch_begin(self, *_args) -> None:
+        self._pinched = 1.
+
+    def _pinch(self, _gesture, scale: float) -> None:
+        self._moved("closer", scale / self._pinched)
+        self._pinched = scale
+
+    def _key(self, _controller, key: int, _code, _state) -> bool:
+        step = .12
+        action = {
+            "Left": ("turn", -step, 0), "Right": ("turn", step, 0), "Up": ("turn", 0, step), "Down": ("turn", 0, -step),
+            "plus": ("closer", 1.15), "equal": ("closer", 1.15), "KP_Add": ("closer", 1.15), "minus": ("closer", 1 / 1.15),
+            "KP_Subtract": ("closer", 1 / 1.15), "0": ("reset",), "KP_0": ("reset",), "Home": ("reset",),
+        }.get(Gdk.keyval_name(key))
+        if action:
+            self._moved(*action)
+        return bool(action)
+
+
+class ModelPage(Adw.NavigationPage):
+    def __init__(self, path: Path):
+        super().__init__(title=path.name)
+        self.path = path
+        self.view: Optional[ModelView] = None
+        header = Adw.HeaderBar()
+        self.title = Adw.WindowTitle(title=path.name)
+        header.set_title_widget(self.title)
+        self.reset = Gtk.Button(icon_name="zoom-fit-best-symbolic", tooltip_text=_("Reset the view"), sensitive=False)
+        self.reset.connect("clicked", lambda *_a: self.view.reset())
+        header.pack_start(self.reset)
+        for icon, tip, action in (("document-save-symbolic", _("Save a copy"), save_copy),
+                                  ("adw-external-link-symbolic", _("Open in another application"), open_file)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip)
+            button.connect("clicked", lambda b, a=action: a(b, path))
+            header.pack_end(button)
+        self.content = Adw.ToolbarView(content=Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER,
+                                                           valign=Gtk.Align.CENTER))
+        self.content.add_top_bar(header)
+        self.set_child(self.content)
+        self._closed = False
+        self.connect("hidden", self._hidden)
+        _in_background(lambda: mesh.load(path), self._loaded)
+
+    def _hidden(self, *_args) -> None:
+        """Lets go of the model, tens of megabytes. The view itself may outlive the page: Python does
+        not see the cycles through its event controllers."""
+        if self.view:
+            self.view.model = None
+        self._closed, self.view = True, None
+        self.reset.set_sensitive(False)
+        self.content.set_content(None)
+
+    def _loaded(self, model: Optional[mesh.Model]) -> None:
+        if self._closed:
+            return
+        if not model:
+            self._failed(_("This model cannot be read"))
+            return
+        self.title.set_subtitle(" × ".join(f"{side:.1f}".removesuffix(".0") for side in model.size) + " mm")
+        self.view = ModelView(model, lambda: self._failed(_("This computer cannot show 3D models")))
+        stage = Gtk.Overlay(css_classes=["stage"], child=self.view)
+        stage.add_overlay(Gtk.Label(label=_("Drag to turn · scroll to zoom · Shift and drag to move"), css_classes=["hint"], can_target=False,
+                                    halign=Gtk.Align.CENTER, valign=Gtk.Align.END, wrap=True, justify=Gtk.Justification.CENTER))
+        self.reset.set_sensitive(True)
+        self.content.set_content(stage)
+        self.view.grab_focus()
+
+    def _failed(self, why: str) -> None:
+        self.reset.set_sensitive(False)
+        button = Gtk.Button(label=_("Open in another application"), halign=Gtk.Align.CENTER, css_classes=["pill"])
+        button.connect("clicked", lambda b: open_file(b, self.path))
+        self.content.set_content(Adw.StatusPage(icon_name="cubit-model-symbolic", title=why, child=button))

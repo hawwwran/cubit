@@ -207,6 +207,10 @@ class ModelTool(Tool):
             self.layer.see(None, False)
             self.layer.model = self.layer = None
 
+    def shown(self) -> str:
+        """The model inside the project, while it is seen over the photo."""
+        return self._name(self.path) if self.layer and self.layer.get_visible() else ""
+
     # --- putting it somewhere
     def _put(self) -> None:
         self._stand(beside_the_cube(self._shot.camera, self.layer.model.low, self.layer.model.high))

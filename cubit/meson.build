@@ -20,6 +20,7 @@ python.install_sources(
     'overlay.py',
     'paths.py',
     'picking.py',
+    'pins.py',
     'placing.py',
     'preferences.py',
     'projects.py',

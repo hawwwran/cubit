@@ -12,10 +12,11 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from . import agent, detect
 from .i18n import _, steps
-from .projects import IMAGE_TYPES, split_answers, split_question
+from .pins import PinnedPhoto, numbered
+from .projects import IMAGE_TYPES, pins_of, split_answers, split_question
 from .session import INTERRUPTED, Session
 from .viewer import VIEWED, ModelCard
-from .widgets import FileCard, Photo, PhotoGrid, Preview, RichText, hug
+from .widgets import FileCard, PhotoGrid, Preview, RichText, hug
 
 IDEAS = (
     ("cubit-model-symbolic", "3D model of an object", "Make a 3D model of the object in the photos, with its real dimensions."),
@@ -44,11 +45,12 @@ def clock(stamp: float) -> str:
 class UserMessage(Gtk.Box):
     def __init__(self, message: Dict, folder: Path, on_look: Callable[[Path], None]):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=56)
-        photos = message.get("photos") or []
+        pins = pins_of(message)
+        photos = list(dict.fromkeys([*(message.get("photos") or []), *(pin.photo for pin in pins)]))
         if photos:
             grid = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
             for relative in photos:
-                photo = Photo(folder / relative, PhotoGrid.LEAST, on_open=on_look)
+                photo = PinnedPhoto(folder / relative, PhotoGrid.LEAST, numbered(pins, relative), on_open=on_look)
                 detect.cubes_in(folder / relative, photo.set_cubes)
                 grid.append(photo)
             self.append(grid)

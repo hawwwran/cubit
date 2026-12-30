@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, Sequence
+from typing import Dict, List, Sequence
+
+from .projects import Pin, pins_of
 
 def instructions(toolbox: Path, python: Path, look: str) -> str:
     """`look` names the tool the agent sees pictures with."""
@@ -64,7 +66,12 @@ You are in a chat, as with a person in a messenger.
 """
 
 
-def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = ()) -> str:
+def _marked(pins: Sequence[Pin]) -> List[str]:
+    return [f"{n}. {pin.photo} at x {pin.x:.4f}, y {pin.y:.4f}" + (f", with the model {pin.model} shown over the photo" if pin.model else "")
+            for n, pin in enumerate(pins, 1)]
+
+
+def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins: Sequence[Pin] = ()) -> str:
     """What Claude is told this turn. `history` is given when its own record of the
     conversation is gone and the chat has to be told again."""
     parts = []
@@ -73,11 +80,15 @@ def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = ()) -> st
         for message in history[-12:]:
             body = message.get("text") or "\n".join(b["text"] for b in message.get("blocks", ()) if b["t"] == "text")
             who = "User" if message["role"] == "user" else "You"
-            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())))
+            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())) + "".join(f"\n[mark {m}]" for m in _marked(pins_of(message))))
         parts.append("Earlier in this project (your own record of it was lost; work/ has your notes):\n\n" + "\n\n".join(told))
     if photos:
         parts.append("The user added these photos:\n" + "\n".join(f"- {p}" for p in photos))
-    parts.append(text or "Look at the new photos and say what can be measured from them.")
+    if pins:
+        parts.append("The user marked these places and speaks of them by their numbers. x and y are parts of the width and height of the photo "
+                     "after its EXIF rotation, from the upper left corner; multiply by its size to get pixels, and look there with `zoom`:\n" + "\n".join(_marked(pins)))
+    parts.append(text or ("Look at the marked places and say what is there and how big it is; ask when it is not clear what is wanted." if pins else
+                          "Look at the new photos and say what can be measured from them."))
     return "\n\n".join(parts)
 
 

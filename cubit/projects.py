@@ -7,7 +7,8 @@
       work/          the agent's scratch: crops, measurements, scripts
       results/       what the agent hands over; the chat shows it
 
-A user message:       {"role": "user", "text", "photos": ["photos/a.jpg"], "ts"}
+A user message:       {"role": "user", "text", "photos": ["photos/a.jpg"], "ts"}, and with marked places
+                       "pins": [{"photo", "x", "y", "model"}], x and y in parts of the photo
 An assistant message: {"role": "assistant", "blocks": [{"t": "text"|"tool", "text"}],
                        "files": ["results/x.stl"], "error", "seconds", "ts"}
 """
@@ -23,7 +24,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from .paths import projects_dir
 
@@ -45,6 +46,22 @@ def free_name(folder: Path, name: str) -> str:
     while (folder / candidate).exists():
         candidate, n = f"{stem}-{n}{ext}", n + 1
     return candidate
+
+
+class Pin(NamedTuple):
+    """A place the user marked in a photo. Its number is its place in the list."""
+    photo: str
+    x: float
+    y: float
+    model: str = ""  # that was shown over the photo
+
+    @classmethod
+    def read(cls, data: Dict) -> Pin:
+        return cls(str(data["photo"]), float(data["x"]), float(data["y"]), str(data.get("model") or ""))
+
+
+def pins_of(message: Dict) -> List[Pin]:
+    return [Pin.read(data) for data in message.get("pins") or ()]
 
 
 @dataclass

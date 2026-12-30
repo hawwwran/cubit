@@ -10,20 +10,21 @@ from gi.repository import Gdk, GLib, GObject, Gtk
 
 from . import detect
 from .i18n import _
-from .projects import Project, photo_paths
+from .pins import PinnedPhoto, numbered
+from .projects import Pin, Project, photo_paths
 from .widgets import Photo, choose_photos, toast
 
 
 class Composer(Gtk.Box):
     __gsignals__ = {
-        "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object)),
+        "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object)),  # the text, the photos, the pins
         "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["composer"])
         self.project: Optional[Project] = None
-        self._drafts: dict = {}   # project id -> (text, [relative paths])
+        self._drafts: dict = {}   # project id -> (text, [relative paths], [pins])
         self._running = False
         self._copying = 0
 
@@ -31,6 +32,7 @@ class Composer(Gtk.Box):
         self.strip_scroll = Gtk.ScrolledWindow(child=self.strip, vscrollbar_policy=Gtk.PolicyType.NEVER,
                                                propagate_natural_height=True, visible=False)
         self.append(self.strip_scroll)
+        self.pins: List[Pin] = []
 
         row = Gtk.Box(spacing=4)
         add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=_("Add photos"), valign=Gtk.Align.END, css_classes=["flat", "circular", "send"])
@@ -61,13 +63,14 @@ class Composer(Gtk.Box):
     # --- project
     def show_project(self, project: Optional[Project], running: bool) -> None:
         if self.project:
-            self._drafts[self.project.id] = (self.words(), self.photos())
+            self._drafts[self.project.id] = (self.words(), self.photos(), self.pins)
         self.project = project
-        text, photos = self._drafts.pop(project.id, ("", [])) if project else ("", [])
+        text, photos, pins = self._drafts.pop(project.id, ("", [], [])) if project else ("", [], [])
         self._clear_photos()
         self.text.get_buffer().set_text(text)
         for relative in photos:
             self._show_photo(relative)
+        self.set_pins(pins)
         self.set_running(running)
 
     def set_running(self, running: bool) -> None:
@@ -87,12 +90,33 @@ class Composer(Gtk.Box):
         self.text.grab_focus()
 
     def photos(self) -> List[str]:
-        return [child.relative for child in self.strip]
+        return [child.relative for child in self.strip if not isinstance(child, PinnedPhoto)]
 
     def _clear_photos(self) -> None:
         for child in list(self.strip):
             self.strip.remove(child)
+        self.pins = []
         self.strip_scroll.set_visible(False)
+
+    def set_pins(self, pins: List[Pin]) -> None:
+        """What is marked in the photos, for the message being written."""
+        self.pins = pins
+        there = {child.relative: child for child in self.strip if isinstance(child, PinnedPhoto)}
+        marked = dict.fromkeys(pin.photo for pin in pins)
+        for relative in there.keys() - marked.keys():
+            self.strip.remove(there[relative])
+        for relative in marked:
+            if relative in there:
+                there[relative].show_pins(numbered(pins, relative))
+                continue
+            photo = PinnedPhoto(self.project.path / relative, 76, numbered(pins, relative), on_remove=self._remove_pins)
+            photo.relative = relative
+            self.strip.append(photo)
+        self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
+        self._refresh()
+
+    def _remove_pins(self, photo: PinnedPhoto) -> None:
+        self.set_pins([pin for pin in self.pins if pin.photo != photo.relative])
 
     def _show_photo(self, relative: str) -> None:
         path = self.project.path / relative
@@ -105,6 +129,7 @@ class Composer(Gtk.Box):
     def _remove(self, photo) -> None:
         self.project.remove(photo.relative)
         self.strip.remove(photo)
+        self.set_pins([pin for pin in self.pins if pin.photo != photo.relative])
         self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
         self._refresh()
 
@@ -133,8 +158,8 @@ class Composer(Gtk.Box):
                 for relative in done:
                     self._show_photo(relative)
             else:
-                text, waiting = self._drafts.get(project.id, ("", []))
-                self._drafts[project.id] = (text, waiting + done)
+                text, waiting, pins = self._drafts.get(project.id, ("", [], []))
+                self._drafts[project.id] = (text, waiting + done, pins)
             if failed:
                 toast(self, _("Could not add {name}").format(name=failed[0]))
             self._refresh()
@@ -159,7 +184,7 @@ class Composer(Gtk.Box):
             self.button.set_sensitive(self._can_send())
 
     def _can_send(self) -> bool:
-        return bool(self.project and not self._running and not self._copying and (self.words() or self.photos()))
+        return bool(self.project and not self._running and not self._copying and (self.words() or self.photos() or self.pins))
 
     def _clicked(self, *_args) -> None:
         if self._running:
@@ -170,10 +195,10 @@ class Composer(Gtk.Box):
     def submit(self) -> None:
         if not self._can_send():
             return
-        text, photos = self.words(), self.photos()
+        text, photos, pins = self.words(), self.photos(), self.pins
         self._clear_photos()
         self.text.get_buffer().set_text("")
-        self.emit("send", text, photos)
+        self.emit("send", text, photos, pins)
 
     def _key(self, _controller, key, _code, state) -> bool:
         if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK):

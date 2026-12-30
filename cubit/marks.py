@@ -23,7 +23,7 @@ class Mark(NamedTuple):
     strong: bool = True
 
 
-def _rgba(color: Tuple[float, ...]) -> Gdk.RGBA:
+def rgba(color: Tuple[float, ...]) -> Gdk.RGBA:
     rgba = Gdk.RGBA()
     rgba.red, rgba.green, rgba.blue, rgba.alpha = color
     return rgba
@@ -106,13 +106,13 @@ class Marks(Gtk.Widget):
             stroke = Gsk.Stroke.new(width + extra)
             stroke.set_line_cap(Gsk.LineCap.ROUND)
             stroke.set_line_join(Gsk.LineJoin.ROUND)
-            snapshot.append_stroke(path, stroke, _rgba(color))
+            snapshot.append_stroke(path, stroke, rgba(color))
 
     def _dot(self, snapshot: Gtk.Snapshot, place: Tuple[float, float], radius: float) -> None:
         for size, color in ((radius + 1.5, HALO), (radius, COLOR)):
             path = Gsk.PathBuilder()
             path.add_circle(Graphene.Point().init(*place), size)
-            snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, _rgba(color))
+            snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, rgba(color))
 
     def _label(self, snapshot: Gtk.Snapshot, text: str, place: Tuple[float, float], taken: List) -> None:
         layout = self.create_pango_layout(None)
@@ -127,11 +127,11 @@ class Marks(Gtk.Widget):
         box = Gsk.RoundedRect()
         box.init_from_rect(Graphene.Rect().init(x, y, wide, high), high / 2)
         snapshot.push_rounded_clip(box)
-        snapshot.append_color(_rgba(DARK), box.bounds)
+        snapshot.append_color(rgba(DARK), box.bounds)
         snapshot.pop()
         snapshot.save()
         snapshot.translate(Graphene.Point().init(x + 9, y + 4))
-        snapshot.append_layout(layout, _rgba((1, 1, 1, 1)))
+        snapshot.append_layout(layout, rgba((1, 1, 1, 1)))
         snapshot.restore()
 
     def _handle(self, snapshot: Gtk.Snapshot, place: Tuple[float, float], direction: Tuple[float, float]) -> None:
@@ -139,7 +139,7 @@ class Marks(Gtk.Widget):
         for radius, color in ((HANDLE + 2, HALO), (HANDLE, (.06, .48, .45, 1.))):
             path = Gsk.PathBuilder()
             path.add_circle(Graphene.Point().init(*place), radius)
-            snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, _rgba(color))
+            snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, rgba(color))
         dx, dy = direction
         path = Gsk.PathBuilder()
         path.move_to(place[0] - dx * 9, place[1] - dy * 9)
@@ -151,4 +151,4 @@ class Marks(Gtk.Widget):
             path.line_to(tip[0] - way * dx * 5 + dy * 5, tip[1] - way * dy * 5 - dx * 5)
         stroke = Gsk.Stroke.new(2.2)
         stroke.set_line_cap(Gsk.LineCap.ROUND)
-        snapshot.append_stroke(path.to_path(), stroke, _rgba((1, 1, 1, 1)))
+        snapshot.append_stroke(path.to_path(), stroke, rgba((1, 1, 1, 1)))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional, Sequence
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
@@ -16,8 +16,9 @@ from .gallery import GalleryPage
 from .i18n import _
 from .onphoto import PhotoMeasure
 from .overlay import ModelTool
+from .pins import PinTool
 from .preferences import Preferences
-from .projects import Project, Store, split_question
+from .projects import Pin, Project, Store, split_question
 from .session import Session
 from .setup_dialog import SetupDialog, check
 from .toolbox import Status
@@ -311,7 +312,7 @@ class Window(Adw.ApplicationWindow):
         if self.views.get_visible_page() is self.main:  # not the second half of a double click
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure()] if path.parent.name == "photos" else []))
+            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure(), self._pin_tool()] if path.parent.name == "photos" else []))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
@@ -320,7 +321,14 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project, model, self._find_place), PhotoMeasure()]))
+            over = ModelTool(project, model, self._find_place)
+            self.views.push(GalleryPage(photos, photos[0], [over, PhotoMeasure(), self._pin_tool(over.shown)]))
+
+    def _pin_tool(self, over: Callable[[], str] = lambda: "") -> PinTool:
+        def write() -> None:
+            self.views.pop_to_page(self.main)
+            self.composer.text.grab_focus()
+        return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, write, over)
 
     def _find_place(self, model: Path, photo: str) -> None:
         if self.current.running:
@@ -335,14 +343,15 @@ class Window(Adw.ApplicationWindow):
         self._send(None, text.format(name=model.name, photo=photo), [])
 
     # --- talking
-    def _send(self, _composer, text: str, photos: list) -> None:
+    def _send(self, _composer, text: str, photos: list, pins: Sequence[Pin] = ()) -> None:
         if self.status and not self.status.ready:
             self.composer.set_words(text)
             for photo in photos:
                 self.composer._show_photo(photo)
+            self.composer.set_pins(list(pins))
             self.show_setup()
             return
-        self.current.send(text, photos)
+        self.current.send(text, photos, pins)
 
     def _state(self, session: Session) -> None:
         row = self._row(session.project)

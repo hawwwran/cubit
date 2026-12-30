@@ -63,6 +63,14 @@ class Conversation(unittest.TestCase):
         given = json.loads((self.project.path / "work/argv.json").read_text())
         self.assertIn("photos/a.jpg", given["prompt"])
 
+    def test_marks_go_with_the_message(self):
+        from cubit.projects import Pin
+        told = []
+        self.session._run = told.append
+        self.session.send("here", [], [Pin("photos/a.jpg", .5, .5)])
+        self.assertIn("1. photos/a.jpg at x 0.5000", told[0])
+        self.assertEqual(self.project.messages()[0]["pins"][0]["photo"], "photos/a.jpg")
+
     def test_a_turn(self):
         self.session.send("-table", ["photos/a.jpg"])
         self.assertTrue(self.session.running)

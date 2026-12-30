@@ -69,6 +69,19 @@ class Projects(Scratch):
         os.symlink("/etc/passwd", p.path / "results/link")
         self.assertEqual(projects.new_files(before, p.results()), ["results/table.png", "results/table.stl"])
 
+    def test_marked_places(self):
+        pins = [projects.Pin("photos/a.jpg", .25, .5), projects.Pin("photos/b.jpg", 1, 0, "results/x.3mf")]
+        message = {"role": "user", "text": "Is 2 right?", "photos": [], "pins": [pin._asdict() for pin in pins]}
+        project = projects.Store(self.dir / "p").create("Room")
+        project.append(message)
+        self.assertEqual(projects.pins_of(project.messages()[0]), pins)
+        self.assertEqual(projects.pins_of({"role": "user"}), [])
+        told = agent.prompt("Is 2 right?", [], (), pins)
+        self.assertIn("1. photos/a.jpg at x 0.2500, y 0.5000\n2. photos/b.jpg at x 1.0000, y 0.0000, with the model results/x.3mf", told)
+        self.assertTrue(told.endswith("Is 2 right?"))
+        self.assertIn("marked places", agent.prompt("", [], (), pins))
+        self.assertIn("[mark 2. photos/b.jpg", agent.prompt("next", [], [message]))
+
     def test_where_models_were_put(self):
         store = projects.Store(self.dir / "p")
         project = store.create("Room")

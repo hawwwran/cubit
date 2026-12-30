@@ -81,9 +81,23 @@
   </screenshots>
 
   <releases>
-    <release version="0.1.0" date="2026-12-29">
+    <release version="0.1.0" date="2026-12-30T07:21:43Z">
       <description>
-        <p>First version.</p>
+        <ul>
+          <li>Get real dimensions, 3D models and floor plans from photos that show a printed 100 mm measuring cube: add the photos to a chat and say what you need.</li>
+          <li>Each photo is checked as you add it and shows which cubes are in it, or that there is none.</li>
+          <li>Results appear in the chat: pictures as previews, 3D models (STEP, STL, 3MF, SolidCraft) and floor plans (DXF) as files you can open or save.</li>
+          <li>The work is done by Claude Code or Codex, installed on your computer and signed in to your own account; you can switch between them in Preferences, and a project carries on where it was.</li>
+          <li>The agent's commands run in a sandbox with no network access and can write only to the project's folder; the photos it looks at are sent to Anthropic or OpenAI.</li>
+          <li>When the photos do not show something that matters, the agent asks and waits for your reply; if it suggests answers, you can click one.</li>
+          <li>Work that failed, was stopped or was cut off by closing Cubit can be started again with *Try again*.</li>
+          <li>Each project keeps its photos, conversation and results in its own folder, and work continues in one project while you look at another.</li>
+          <li>Setup shows what is missing on your computer, installs the measuring tools and gives the commands to fix the rest.</li>
+          <li>3D models are built with the SolidCraft you have installed, in any version; if you have none, Setup downloads it.</li>
+          <li>Files for printing the four cubes, with assembly instructions, are in the Cubit repository; enter the measured size of your cubes in Preferences for more accurate results.</li>
+          <li>Preferences can also install the measuring skill into Claude Code or Codex, so you can measure from photos there without Cubit.</li>
+          <li>Available in English and Czech.</li>
+        </ul>
       </description>
     </release>
   </releases>

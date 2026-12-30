@@ -99,14 +99,15 @@ class Room:
             done(answer)
         self._ask({"find": [self.photos.index(photo), *spot], "on": on}, named)
 
-    def measure(self, kind: str, ends: List[Tuple[Dict[Path, Seen], Optional[Side]]], done: Callable[[Optional[Dict]], None]) -> None:
-        """Where the ends are in every photo and, when they are all there, what is between them."""
+    def measure(self, kind: str, ends: List[Tuple[Dict[Path, Seen], Optional[Side], float]], done: Callable[[Optional[Dict]], None]) -> None:
+        """Where the ends are in every photo and, when they are all there, what is between them. An end is
+        where it is seen, the side in whose plane it lies, and how far from the camera it is when that is known."""
         def named(answer: Optional[Dict]) -> None:
             if answer:
                 answer["spots"] = [{self.photos[int(i)]: tuple(spot) for i, spot in spots.items()} for spots in answer["spots"]]
                 answer["guide"] = {self.photos[int(i)]: [tuple(spot) for spot in line] for i, line in answer["guide"].items()}
             done(answer)
-        self._ask({"measure": kind, "ends": [{"seen": [[self.photos.index(photo), *place] for photo, place in seen.items()], "on": on} for seen, on in ends]}, named)
+        self._ask({"measure": kind, "ends": [{"seen": [[self.photos.index(photo), *place] for photo, place in seen.items()], "on": on, "far": far or None} for seen, on, far in ends]}, named)
 
     def grid(self, photo: Path, on_there: Callable[[], None]) -> List[List[Spot]]:
         """Lines on the surface; none while they are being worked out."""

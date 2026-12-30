@@ -9,20 +9,31 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from .i18n import number
+from .i18n import _, number
 from .placing import Rect, Spot
 from .marks import Mark
 from .projects import Size
 from .room import Room, Rooms, Seen, Side
-from .shapes import Curve, Line, Point
+from .shapes import Curve, Line, Point, Vector
 
 FOUND = 2.  # pixels, how exactly the app finds a place
 TWICE = .4  # seconds between the two clicks of a double one, at most
 AWAY = .008  # of the width of a photo: a place this far from its line is another place
 ROUGH, USELESS = .03, .25  # of a size, how exact it is
-NEEDED = {"distance": 2, "height": 2, "angle": 3}  # places
+NEEDED = {"distance": 2, "height": 2, "angle": 3, "area": 3}  # places
+OPEN = ("area",)  # these take as many places as the user clicks, the needed ones at least
+CLOSES = 8.  # times as far as one points exactly: a click this near the first corner closes an outline
+
+
+class Held(NamedTuple):
+    """A point of a model that stands in the photos, in the model's own millimetres."""
+    model: str  # the name of its file
+    point: Vector
+
+
+Where = Callable[[Held, Path], Optional[Tuple[Spot, float]]]  # where in a photo, 0 to 1, such a point is now, and how far from the camera
 
 
 @dataclass(eq=False)
@@ -30,6 +41,8 @@ class End:
     first: Path
     seen: Dict[Path, Seen]
     on: Optional[Side] = None  # the side in whose plane it lies
+    held: Optional[Held] = None  # it is a point of a model: seen in `first` only, `far` from its camera
+    far: float = 0.
     lines: Dict[Path, List[Spot]] = field(default_factory=dict)  # where it has to be in the other photos, the best one to look at first
     hints: Dict[Path, Spot] = field(default_factory=dict)  # where it seems to be
     skipped: Set[Path] = field(default_factory=set)
@@ -43,12 +56,16 @@ class End:
     def read(cls, data: Dict, folder: Path) -> End:
         seen = {folder / photo: (float(x), float(y), float(reading)) for photo, (x, y, reading) in data["seen"].items()}
         on = data["on"] and (str(data["on"][0]), str(data["on"][1]))
-        return cls(next(iter(seen)), seen, on, searched=True, apart=bool(data["apart"]), guessed=bool(data["guessed"]), sure=bool(data["sure"]))
+        held = Held(str(data["model"][0]), tuple(map(float, data["model"][1:4]))) if data.get("model") else None
+        if held and (len(seen) != 1 or len(held.point) != 3):
+            raise ValueError
+        return cls(next(iter(seen)), seen, on, held, float(data["far"]) if held else 0., searched=True, apart=bool(data["apart"]), guessed=bool(data["guessed"]), sure=bool(data["sure"]))
 
     def write(self, folder: Path) -> Dict:
         photos = [self.first, *(photo for photo in self.seen if photo != self.first)]
         return {"seen": {str(photo.relative_to(folder)): [round(v, 2) for v in self.seen[photo]] for photo in photos}, "on": list(self.on) if self.on else None,
-                "apart": self.apart, "guessed": self.guessed, "sure": self.sure}
+                "apart": self.apart, "guessed": self.guessed, "sure": self.sure,
+                **({"model": [self.held.model, *(round(v, 3) for v in self.held.point)], "far": round(self.far, 2)} if self.held else {})}
 
     @property
     def assumed(self) -> bool:
@@ -63,6 +80,7 @@ class Taken:
     room: Optional[Room]  # None until the photos are known
     value: Optional[float] = None
     give: Optional[float] = None
+    around: Optional[float] = None  # the length of an area's outline
     wrong: str = ""  # why there is no number: "apart" (an end is not on the surface), "beside" (not over the foot), "unsure"
     known: bool = False
     said: str = ""  # the last time, for as long as it is not known again
@@ -73,7 +91,7 @@ class Taken:
         """None when a photo is gone, or it was not written by `write`."""
         try:
             ends = [End.read(end, folder) for end in data["ends"]]
-            if len(ends) != NEEDED[data["kind"]] or not all(photo.is_file() for end in ends for photo in end.seen):
+            if not enough(data["kind"], len(ends)) or not all(photo.is_file() for end in ends for photo in end.seen):
                 return None
             return cls(data["kind"], ends, None, said=str(data["text"]), hidden=bool(data["hidden"]))
         except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
@@ -88,7 +106,7 @@ class Taken:
             return self.said
         if self.wrong:
             return "?"
-        return ("≈ " if self.assumed else "") + written(self.kind, self.value, self.give)
+        return ("≈ " if self.assumed else "") + written(self.kind, self.value, self.give, self.around)
 
     @property
     def told(self) -> bool:
@@ -105,7 +123,7 @@ class Taken:
 
     def take(self, answer: Optional[Dict]) -> None:
         self.known, self.wrong = True, ""
-        self.value, self.give = (answer or {}).get("value"), (answer or {}).get("give")
+        self.value, self.give, self.around = ((answer or {}).get(name) for name in ("value", "give", "around"))
         for end, spots in zip(self.ends, answer["spots"] if answer else ()):
             end.spots = spots
         if any(end.apart for end in self.ends):
@@ -128,14 +146,16 @@ class Kept:
 
     @classmethod
     def of(cls, taken: Taken) -> Kept:
-        return cls(taken, tuple(tuple(sorted(end.seen.items())) for end in taken.ends), tuple((dict(end.hints), end.apart, end.guessed, end.sure) for end in taken.ends))
+        # Where a point of a model is seen follows the model, which has its own way back.
+        return cls(taken, tuple(end.held or tuple(sorted(end.seen.items())) for end in taken.ends), tuple((dict(end.hints), end.apart, end.guessed, end.sure) for end in taken.ends))
 
     def back(self) -> bool:
         """False when it is so already."""
         if Kept.of(self.taken) == self:
             return False
         for end, seen, rest in zip(self.taken.ends, self.seen, self.rest):
-            end.seen = dict(seen)
+            if not end.held:
+                end.seen = dict(seen)
             end.hints, end.apart, end.guessed, end.sure = dict(rest[0]), *rest[1:]
         return True
 
@@ -156,6 +176,7 @@ class Measuring:
         self.chosen: Optional[Taken] = None  # the one to be highlighted
         self.trying: Optional[Taken] = None  # with the pointer as its last end
         self._asked = False
+        self._working: Dict[Taken, bool] = {}  # those being worked out, and whether they have changed since
         self._clicked: Tuple[Optional[Path], Spot, float] = (None, (0., 0.), 0.)
         self._side: Optional[Path] = None  # the other photo the user went to
 
@@ -186,7 +207,7 @@ class Measuring:
             self.room.close(self._again)
         for room in self._alone.values():
             room.close()
-        self.room, self._alone = None, {}
+        self.room, self._alone, self._working = None, {}, {}
 
     def of(self, photo: Path) -> Optional[Room]:
         """The room this photo is measured in."""
@@ -263,12 +284,16 @@ class Measuring:
         self.ends, self.guide, self.pending, self.waiting, self.last, self.trying = [], {}, None, [], None, None
         self.missed = self.nowhere = self.outside = False
 
-    def _end(self, photo: Path, at: Spot, reading: float) -> End:
-        """`on` where nothing else is needed to know the place."""
-        flat = self.on_surface and not (self.kind == "height" and self.ends)
-        return End(photo, {photo: (*self._pixel(photo, at), reading)}, self.of(photo).surface if flat else None)
+    def _end(self, photo: Path, at: Spot, reading: float, held: Optional[Held] = None, far: float = 0.) -> End:
+        """`on` where nothing else is needed to know the place. A point of a model is known as it is;
+        the top of a height is whatever is right above the foot."""
+        top = self.kind == "height" and bool(self.ends)
+        if held and not top:
+            return End(photo, {photo: (*self._pixel(photo, at), reading)}, None, held, far, searched=True, sure=True)
+        return End(photo, {photo: (*self._pixel(photo, at), reading)}, self.of(photo).surface if self.on_surface and not top else None)
 
-    def click(self, photo: Path, at: Spot, reading: float) -> None:
+    def click(self, photo: Path, at: Spot, reading: float, held: Optional[Held] = None, far: float = 0.) -> None:
+        """`held` and `far` when a model is there: the point of it, and how far from the camera."""
         if not self.ready(photo):
             return
         if self.pending and photo != self.pending.first:
@@ -276,11 +301,14 @@ class Measuring:
             return
         if self.ends and self.of(self.ends[0].first) is not self.of(photo):
             self._unfinished()
-        end = self._end(photo, at, reading)
+        end = self._end(photo, at, reading, held, far)
         spot, now = end.seen[photo][:2], time.monotonic()
         before, self._clicked = self._clicked, (photo, spot, now)
         if before[0] == photo and now - before[2] < TWICE and math.dist(spot, before[1]) < 3 * reading:
             return  # the second click of two quick ones
+        first = self.ends[0].spots.get(photo) or self.ends[0].seen.get(photo) if self.ends else None
+        if first and math.dist(spot, first[:2]) < CLOSES * reading and self.finish():
+            return
         if self.ends and photo in self.ends[-1].seen and math.dist(spot, self.ends[-1].seen[photo][:2]) < 3 * reading:
             return
         self.missed = self.nowhere = self.outside = False
@@ -289,6 +317,8 @@ class Measuring:
             self.waiting.append(end)
         elif self.waiting:
             self.waiting[-1] = end
+        elif end.held:
+            self._settle(end)
         elif end.on or self.kind == "height" and self.ends:
             self._place(end)
         elif self.pairs(photo):
@@ -297,8 +327,13 @@ class Measuring:
 
     @property
     def to_come(self) -> int:
-        """How many places are still to be clicked."""
-        return NEEDED[self.kind] - len(self.ends) - len(self.waiting) - bool(self.pending)
+        """How many places are still to be clicked; an outline can always take one more."""
+        return max(NEEDED[self.kind] - self.clicked, int(self.kind in OPEN))
+
+    @property
+    def clicked(self) -> int:
+        """The places of the measurement that is not finished."""
+        return len(self.ends) + len(self.waiting) + bool(self.pending)
 
     def _look_for(self, end: End) -> None:
         self.pending = end
@@ -360,7 +395,7 @@ class Measuring:
     def same(self, photo: Path, at: Spot, reading: float) -> None:
         """The place that is being looked for, or was found last, is there in the other photo."""
         end = self._asked_about
-        if not end or end.on and not end.assumed or not end.searched or photo == end.first:
+        if not end or end.held or end.on and not end.assumed or not end.searched or photo == end.first:
             return
         seen = {end.first: end.seen[end.first], photo: (*self._pixel(photo, at), reading)}
 
@@ -376,12 +411,12 @@ class Measuring:
                     self._put_right(end)
                 self._next_doubt(end)
             self.on_change()
-        self.of(photo).measure("distance", [(seen, None)], checked)
+        self.of(photo).measure("distance", [(seen, None, 0.)], checked)
 
     def click_beside(self, photo: Path, at: Spot, reading: float) -> None:
         """In the photo beside: the place that was found is another one, or a new one."""
         end = self._asked_about
-        right = end and end.searched and (not end.on or end.assumed) and photo != end.first
+        right = end and not end.held and end.searched and (not end.on or end.assumed) and photo != end.first
         (self.same if right else self.click)(photo, at, reading)
 
     def cancel(self) -> bool:
@@ -420,17 +455,28 @@ class Measuring:
         """One more end is known."""
         self.pending, self.last = None, end
         self.ends.append(end)
-        if len(self.ends) < NEEDED[self.kind]:
+        if self.kind in OPEN or len(self.ends) < NEEDED[self.kind]:
             self._partly()
             if self.waiting:
                 following = self.waiting.pop(0)
-                (self._place if self.kind == "height" else self._look_for)(following)
+                (self._settle if following.held else self._place if self.kind == "height" else self._look_for)(following)
             return
-        taken = Taken(self.kind, self.ends, self.of(end.first))
+        self._finish()
+
+    def _finish(self) -> None:
+        taken = Taken(self.kind, self.ends, self.of(self.ends[0].first))
         self.done.append(taken)
-        self.ends, self.guide = [], {}
-        self._next_doubt(end)
+        self.ends, self.guide, self.trying = [], {}, None
+        self._next_doubt(taken.ends[-1])
         self._work_out(taken)
+
+    def finish(self) -> bool:
+        """Closes an outline; False when there is none that could be closed."""
+        if self.kind not in OPEN or len(self.ends) < NEEDED[self.kind] or self.pending or self.waiting:
+            return False
+        self._finish()
+        self.on_change()
+        return True
 
     def _put_right(self, end: End) -> None:
         taken = next((t for t in self.done if end in t.ends), None)
@@ -451,23 +497,52 @@ class Measuring:
         self.of(ends[0].first).measure(self.kind, [known_by(one) for one in ends], known)
 
     def _work_out(self, taken: Taken) -> None:
+        """One question at a time for each: a model that is being pulled changes it many times a second."""
+        if taken in self._working:
+            self._working[taken] = True
+            return
+        self._working[taken] = False
+
         def known(answer: Optional[Dict]) -> None:
+            again = self._working.pop(taken, False)
             taken.take(answer)
+            if again and taken in self.done and taken.room:
+                self._work_out(taken)
             self.on_change()
         taken.room.measure(taken.kind, [known_by(one) for one in taken.ends], known)
 
+    def follow(self, where: Where) -> None:
+        """The ends that are points of models go where the models are now."""
+        def moved(end: End) -> bool:
+            now = end.held and self.ready(end.first) and where(end.held, end.first)
+            if not now:
+                return False
+            x, y, reading = end.seen[end.first]
+            spot = self._pixel(end.first, now[0])
+            if math.dist(spot, (x, y)) < .02 and abs(now[1] - end.far) < .02:
+                return False
+            end.seen, end.far = {end.first: (*spot, reading)}, now[1]
+            return True
+        changed = [taken for taken in self.done if taken.room and [end for end in taken.ends if moved(end)]]
+        for taken in changed:
+            self._work_out(taken)
+        if [end for end in self.ends if moved(end)]:
+            self._partly()
+        elif changed:
+            self.on_change()
+
     # --- while the pointer moves
-    def hover(self, photo: Path, at: Optional[Spot], reading: float) -> None:
+    def hover(self, photo: Path, at: Optional[Spot], reading: float, held: Optional[Held] = None, far: float = 0.) -> None:
         """Shows the last end where the pointer is, when no search is needed for that."""
-        last = len(self.ends) == NEEDED[self.kind] - 1 and not self.pending
-        if not at or not last or not (self.on_surface or self.kind == "height") or not self.ready(photo) or self.of(photo) is not self.of(self.ends[0].first):
+        last = enough(self.kind, len(self.ends) + 1) and not self.pending
+        if not at or not last or not (held or self.on_surface or self.kind == "height") or not self.ready(photo) or self.of(photo) is not self.of(self.ends[0].first):
             if self.trying:
                 self.trying = None
                 self.on_change()
             return
         if self._asked:
             return
-        self._asked, trying = True, Taken(self.kind, [*self.ends, self._end(photo, at, reading)], self.of(photo))
+        self._asked, trying = True, Taken(self.kind, [*self.ends, self._end(photo, at, reading, held, far)], self.of(photo))
         ends = list(self.ends)
 
         def known(answer: Optional[Dict]) -> None:
@@ -597,22 +672,26 @@ class Measuring:
             spot = one.spots.get(photo) or one.seen.get(photo)
             if spot:
                 out.append(Mark((Point(place(spot)),), (), "", None, quiet=one in self.waiting))
+        if self.kind in OPEN and not self.trying:
+            known = [spot and place(spot) for spot in (one.spots.get(photo) for one in self.ends)]
+            out.append(Mark(tuple(Line(a, b) for a, b in zip(known, known[1:]) if a and b), (), "", None, None))
         return out
 
     @staticmethod
     def _mark(taken: Taken, places: Sequence, bright: Optional[Taken]) -> Mark:
-        lines = [Line(a, b) for a, b in zip(places, places[1:]) if a and b]
+        outline = taken.kind in OPEN
+        lines = [Line(a, b) for a, b in zip(places, (*places[1:], places[0]) if outline else places[1:]) if a and b]
         strong, quiet = taken is bright, bool(bright) and taken is not bright
         at = None
-        if len(lines) == len(places) - 1 and not quiet:
-            at = lines[0].at if taken.kind != "angle" else places[1]
+        if all(places) and not quiet:
+            at = tuple(sum(axis) / len(places) for axis in zip(*places)) if outline else lines[0].at if taken.kind != "angle" else places[1]
         if taken.kind == "angle" and len(lines) == 2:
             lines.append(_arc(*places))
         return Mark((*lines, *(Point(p) for p in places if p)), (), taken.text if at else "", at, strong, quiet, taken)
 
 
-def known_by(end: End) -> Tuple[Dict[Path, Seen], Optional[Side]]:
-    return end.seen, end.on
+def known_by(end: End) -> Tuple[Dict[Path, Seen], Optional[Side], float]:
+    return end.seen, end.on, end.far
 
 
 def _arc(a, corner, b) -> Curve:
@@ -623,8 +702,19 @@ def _arc(a, corner, b) -> Curve:
     return Curve(tuple((corner[0] + radius * math.cos(first + turn * i / 16), corner[1] + radius * math.sin(first + turn * i / 16), 0.) for i in range(17)))
 
 
-def written(kind: str, size: float, sure: float) -> str:
-    """No more digits than the measurement has."""
+def enough(kind: str, count: int) -> bool:
+    """Whether a measurement of this kind can have so many places."""
+    return count >= NEEDED[kind] if kind in OPEN else count == NEEDED[kind]
+
+
+def written(kind: str, size: float, sure: float, around: Optional[float] = None) -> str:
+    """No more digits than the measurement has. An area with the length of its outline."""
+    if kind == "area":
+        unit, one = ("m²", 1e6) if size >= 1e5 else ("cm²", 100.)
+        size, sure = size / one, max(sure / one, .001)
+        places = min(3, max(0, math.ceil(-math.log10(sure))))
+        area = f"{number(size, places)} ± {number(max(sure, 10 ** -places), places)} {unit}"
+        return area if around is None else _("{area}, {length} around").format(area=area, length=f"{number(around, 0)} mm")
     places = 1 if sure < 1 else 0
     unit = "°" if kind == "angle" else " mm"
     return f"{number(size, places)} ± {number(max(sure, .1), places)}{unit}"

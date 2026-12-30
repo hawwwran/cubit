@@ -112,7 +112,7 @@ CS = {
     "There is no cube in this photo": "Na téhle fotce není kostka",
     "It is the cube that gives the scale.": "Měřítko dává právě kostka.", "Now what is right above it": "Teď na to, co je přímo nad tím",
     "Click one end": "Klikni na jeden konec", "Now the other end": "Teď na druhý konec",
-    "Distances, heights and angles on the photos (M)": "Vzdálenosti, výšky a úhly na fotkách (M)", "Any places that two photos show": "Libovolná místa, která jsou vidět na dvou fotkách",
+    "Distances, heights, angles and areas on the photos (M)": "Vzdálenosti, výšky, úhly a plochy na fotkách (M)", "Any places that two photos show": "Libovolná místa, která jsou vidět na dvou fotkách",
     "Places in the plane of a side of a cube, for which one photo is enough": "Místa v rovině některé strany kostky, na to stačí jedna fotka",
     "With a photo from another side, anything that both show can be measured. On surface works with one.": "S fotkou z jiné strany půjde změřit cokoli, co je vidět na obou. Na ploše stačí jedna.",
     "Photos can be used together while the cube stays where it is. On surface works with one.": "Fotky jdou použít společně, dokud kostka zůstává na místě. Na ploše stačí jedna.",
@@ -237,6 +237,31 @@ CS = {
     "Measure each printed cube with a caliper. An error of 0.1 mm in the pattern makes about 7 mm over 5 metres.":
         "Každou vytištěnou kostku změř posuvkou. Chyba 0,1 mm na vzoru udělá na 5 metrech asi 7 mm.",
     "Edge of the cube (mm)": "Hrana kostky (mm)", "Width of the black pattern (mm)": "Šířka černého vzoru (mm)",
+    "Click the first corner": "Klikni na první roh", "Now the next corner": "Teď na další roh",
+    "The next corner, or the first one again to close it": "Na další roh, nebo znovu na první, tím se uzavře",
+    "Click the corners one after another: the area they close in, and the length around it. Enter closes it too.":
+        "Klikej na rohy jeden po druhém: vyjde plocha, kterou uzavřou, a její obvod. Uzavře ji i Enter.",
+    "{area}, {length} around": "{area}, obvod {length}",
+    "On a model the place is its corner or edge when one is close, or else the point on its face. It goes with the model.":
+        "Na modelu je to jeho roh nebo hrana, když je některá blízko, jinak bod na jeho ploše. Posouvá se s modelem.",
+    "Checking the photos": "Kontroluji fotky",
+    "No photo shows the cube": "Na žádné fotce není kostka", "No photo is good enough to measure in": "Žádná fotka není dost dobrá na měření",
+    "One photo to measure in": "Jedna fotka na měření", "Photos to measure in: {count}": "Fotky na měření: {count}",
+    "It is enough for what lies in the plane of a side of the cube, like the floor it stands on. For heights, depths and models add a photo from another side, about a quarter of the way around.":
+        "Stačí na to, co leží v rovině některé strany kostky, třeba na podlaze, na které kostka stojí. Pro výšky, hloubky a modely přidej fotku z jiné strany, asi o čtvrt kruhu dál.",
+    "The photos do not show the same cube": "Na fotkách není stejná kostka",
+    "A cube that stays where it is and is in every photo ties the photos together most reliably.": "Fotky nejspolehlivěji spojí kostka, která zůstává na místě a je na každé z nich.",
+    "The photos are taken from almost the same place": "Fotky jsou pořízené skoro ze stejného místa",
+    "Depths show only when the views differ. Take one more from the side, about a quarter of the way around what you measure.":
+        "Hloubka je poznat, jen když se pohledy liší. Vyfoť ještě jednu z boku, asi o čtvrt kruhu kolem měřené věci.",
+    "A wider turn around what you measure, up to a quarter circle, would make depths more exact.": "Hloubky by zpřesnilo obejít měřenou věc víc, až o čtvrt kruhu.",
+    "They show the cube from different sides, so what two of them show can be measured anywhere.": "Ukazují kostku z různých stran, takže co je vidět na dvou z nich, jde měřit kdekoli.",
+    "Photos with a red grade ({count}) are too bad to measure in. {tip}": "Fotky s červenou známkou ({count}) jsou na měření příliš špatné. {tip}",
+    "Photos with an orange grade ({count}) may make the results less exact. {tip}": "Fotky s oranžovou známkou ({count}) můžou výsledky znepřesnit. {tip}",
+    "Photos without the cube ({count}) are only for looking.": "Fotky bez kostky ({count}) jsou jen na prohlížení.",
+    "Export": "Exportovat", "Export the project": "Export projektu", "Import project": "Importovat projekt", "Cubit projects (zip)": "Projekty Cubitu (zip)",
+    "{name} is not a Cubit project": "{name} není projekt Cubitu", "“{name}” is imported": "Projekt „{name}“ je importovaný",
+    "Photos: {count}": "Fotky: {count}", "Models: {count}": "Modely: {count}",
 }
 
 CZECH = _language() == "cs"

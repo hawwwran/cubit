@@ -3,17 +3,20 @@ the agent found it or, in a photo the agent knows nothing of, where the user put
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from gi.repository import Gdk, GLib, Graphene, Gtk
 
-from . import mesh
+from . import mesh, picking
 from .i18n import _
-from .placing import Anchor, Body, Placement, Rect, Shot, Stand, View, beside, placement, placement_file, seen_the_same
+from .placing import Anchor, Body, Camera, Placement, Rect, Shot, Spot, Stand, View, beside, placement, placement_file, seen_the_same
 from .projects import Project
+from .scene import Hit
 from .sceneview import SceneView
+from .shapes import Shapes, Vector, dot
 from .widgets import in_background
 from .zero import Zero
 
@@ -53,6 +56,14 @@ class ModelLayer(SceneView):
                 snapshot.append_texture(piece, Graphene.Rect().init(x, y, w, h))
         self.queue_render()
 
+    def hit(self, view: View, x: float, y: float) -> Optional[Hit]:
+        """What of the model is seen at that place of the widget."""
+        if not self.scene:
+            return None
+        self.make_current()
+        self.scene.camera = _InWidget(view, self.get_width(), self.get_height())
+        return self.scene.hit(x, y, self.get_width(), self.get_height())
+
     def _find_contour(self, eye) -> None:
         if eye != self._contour_from:
             self.scene.contour(eye)
@@ -77,6 +88,7 @@ class _InWidget:
 
     def __init__(self, view: View, width: int, height: int):
         self.view, self.bend, self.size = view, view.bend, (width, height)
+        self.pose = view.camera, view.frame
 
     def matrices(self, _width: int, _height: int):
         return self.view.matrices(*self.size)
@@ -104,6 +116,8 @@ class Standing:
         self.body: Optional[Body] = None
         self.found: Optional[Placement] = None
         self.trouble, self._stamp, self._unsaved = "", None, 0
+        self._shapes: Optional[Shapes] = None  # its corners and edges, once someone has pointed at it
+        self._shapes_of: Optional[mesh.Model] = None
         kept = project.stands(path.name)
         self.anchors: Dict[str, Anchor] = {photo: anchor for photo, values in kept.items() if (anchor := Anchor.read(values))}  # "" for all the photos, a name for one that differs
         self._old: Dict[str, Stand] = {photo: stand for photo, values in kept.items() if (stand := Stand.read(values))}  # the same from before there were anchors
@@ -154,6 +168,7 @@ class Standing:
             if self.layer.get_parent():
                 self.layer.get_parent().remove_overlay(self.layer)
             self.layer.model = self.layer = None
+        self._shapes = self._shapes_of = None
 
     def close(self) -> None:
         self.save()
@@ -287,14 +302,43 @@ class Standing:
             return False
         return not self.layer or not (self.known(photo) or self.zero.known(photo)) or self.layer.get_visible() and not self.layer.drawn
 
-    def view(self, photo: Path, frame: Optional[Rect]) -> Optional[View]:
-        if not frame or not self.ready:
+    def _camera(self, photo: Path) -> Optional[Camera]:
+        """That of the photo, for points of the model."""
+        if not self.ready:
             return None
-        low, high = self.layer.model.low, self.layer.model.high
         if self.known(photo):
-            return View(self.found.cameras[self._name(photo)].of(self.found.place), frame, low, high)
+            return self.found.cameras[self._name(photo)].of(self.found.place)
         stand, shot = self.stand(photo), self.zero.shot(photo)
-        return View(shot.camera.of(stand._replace(lift=stand.lift + self.zero.level(photo)).place(self.body)), frame, low, high) if stand else None
+        return shot.camera.of(stand._replace(lift=stand.lift + self.zero.level(photo)).place(self.body)) if stand else None
+
+    def view(self, photo: Path, frame: Optional[Rect]) -> Optional[View]:
+        camera = self._camera(photo) if frame else None
+        return View(camera, frame, self.layer.model.low, self.layer.model.high) if camera else None
+
+    def touch(self, photo: Path, frame: Optional[Rect], x: float, y: float) -> Optional[Vector]:
+        """The point of the model meant at that place of the widget: a corner or an edge close by, or else
+        the place on the face. None where the model is not seen."""
+        view = self.view(photo, frame) if self.visible else None
+        hit = self.layer.hit(view, x, y) if view else None
+        if not hit:
+            return None
+        model = self.layer.model
+        if self._shapes_of is not model:
+            self._shapes_of = model
+
+            def found(shapes: Optional[Shapes]) -> None:
+                if self._shapes_of is model:
+                    self._shapes = shapes
+            in_background(lambda: Shapes(model), found)
+        return picking.place(self._shapes, model, view.look(), hit)
+
+    def seen(self, photo: Path, point: Vector) -> Optional[Tuple[Spot, float]]:
+        """Where in the photo, 0 to 1 across it, a point of the model is, and how far from the camera."""
+        camera = self._camera(photo)
+        if not camera or dot(camera.turn[2], point) + camera.shift[2] < 1:
+            return None
+        x, y = camera.spot(point)
+        return (x / camera.size[0], y / camera.size[1]), math.dist(camera.eye, point)
 
     def box(self) -> List:
         """The edges of the box around it, for `view`."""

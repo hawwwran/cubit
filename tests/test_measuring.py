@@ -14,7 +14,7 @@ try:
 except (ImportError, ValueError) as error:
     raise unittest.SkipTest(f"needs GTK: {error}")
 
-from cubit.measuring import End, Measuring, Taken, written  # noqa: E402
+from cubit.measuring import End, Held, Measuring, Taken, written  # noqa: E402
 from cubit.room import Rooms  # noqa: E402
 
 A, B, C = Path("a.jpg"), Path("b.jpg"), Path("c.jpg")
@@ -171,7 +171,7 @@ class Clicks(unittest.TestCase):
         self.sure((.5, .8))
         self.it.click(A, (.1, .625), 3.)  # where places() has the top
         kind, ends, _done = self.room.asked[0]
-        self.assertEqual((kind, [set(sight) for sight, _on in ends]), ("height", [{A, B}, {A}]))
+        self.assertEqual((kind, [set(sight) for sight, _on, _far in ends]), ("height", [{A, B}, {A}]))
         self.room.answer(places(2))
         self.room.answer(places(2, value=350., give=5.))
         self.assertEqual(self.texts(), ["350 ± 5 mm"])
@@ -236,7 +236,7 @@ class Clicks(unittest.TestCase):
         self.it.click_beside(B, (.4, .4), 2.)
         self.room.answer(places(1, off=1.))
         ends = self.room.asked[0][1]
-        self.assertEqual([len(sight) for sight, _on in ends], [1, 2])
+        self.assertEqual([len(sight) for sight, _on, _far in ends], [1, 2])
         self.room.answer(places(2, value=80., give=2.))
         self.assertEqual(self.texts(), ["≈ 80 ± 2 mm"])
         self.assertIs(self.it.last, self.it.done[0].ends[0])  # the other one is still to be confirmed
@@ -325,6 +325,105 @@ class Clicks(unittest.TestCase):
             self.it.read([*kept, {}, {"kind": "height", "ends": [1, 2]}], folder)
             self.assertEqual(self.it.done, [])
 
+    def test_an_end_on_a_model_is_known_as_it_is(self):
+        held = Held("box.3mf", (10., 20., 30.))
+        self.it.click(A, (.2, .5), 3., held, 800.)
+        self.assertEqual((len(self.it.ends), self.it.pending, self.it.ends[0].assumed), (1, None, False))
+        self.room.answer(places(1))
+        self.it.click(A, (.6, .5), 3.)
+        self.room.answer(seen(True, b=[500, 400]))
+        _kind, ends, _done = self.room.asked[0]
+        self.assertEqual([(set(sight), far) for sight, _on, far in ends], [({A}, 800.), ({A, B}, 0.)])
+        self.room.answer(places(2, value=42., give=1.))
+        self.assertEqual(self.texts(), ["42 ± 1 mm"])
+
+    def test_it_goes_with_the_model(self):
+        held = Held("box.3mf", (10., 20., 30.))
+        self.it.click(A, (.2, .5), 3., held, 800.)
+        self.room.answer(places(1))
+        self.sure((.6, .5), value=42., give=1.)
+        self.it.follow(lambda _held, _photo: None)  # the model is not there now
+        self.it.follow(lambda _held, _photo: ((.2, .5), 800.))  # nor has it moved
+        self.assertEqual(self.room.asked, [])
+        state = self.it.state()
+        self.it.follow(lambda _held, _photo: ((.3, .5), 700.))
+        self.it.follow(lambda _held, _photo: ((.4, .5), 600.))  # before the first answer has come
+        self.assertEqual(len(self.room.asked), 1)
+        self.room.answer(places(2, value=30., give=1.))
+        self.assertEqual((self.texts(), len(self.room.asked)), (["30 ± 1 mm"], 1))  # once more, for where it is now
+        self.assertEqual(self.room.asked[0][1][0], ({A: (399.5, 399.5, 3.)}, None, 600.))
+        self.room.answer(places(2, value=20., give=1.))
+        self.assertEqual((self.texts(), self.room.asked), (["20 ± 1 mm"], []))
+        self.assertEqual(self.it.state(), state)  # the way back is the model's
+
+    def test_a_model_is_not_the_top_of_a_height(self):
+        self.it.measure("height")
+        self.sure((.5, .5))
+        self.it.click(A, (.5, .2), 3., Held("box.3mf", (0., 0., 0.)), 500.)
+        self.room.answer(places(2, value=100., give=1.))
+        self.assertIsNone(self.it.ends[-1].held if self.it.ends else self.it.done[-1].ends[-1].held)
+
+    def test_an_end_on_a_model_is_kept(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            photo = folder / "a.jpg"
+            photo.touch()
+            ends = [End(photo, {photo: (1., 2., 3.)}, None, Held("box.3mf", (10., 20.5, 30.)), 812.34, searched=True, sure=True), End(photo, {photo: (7., 8., 3.)}, ("K1", "+Z"), sure=True)]
+            self.it.done = [Taken("distance", ends, self.room, 42., 1., known=True)]
+            kept = json.loads(json.dumps(self.it.write(folder)))
+            self.it.read(kept, folder)
+            again = self.it.done[0].ends
+            self.assertEqual([(end.held, end.far) for end in again], [(Held("box.3mf", (10., 20.5, 30.)), 812.34), (None, 0.)])
+            self.assertEqual(self.it.write(folder), kept)
+            kept[0]["ends"][0]["model"] = ["box.3mf", 1]
+            self.it.read(kept, folder)
+            self.assertEqual(self.it.done, [])
+
+    def test_an_area_takes_as_many_corners_as_are_clicked(self):
+        self.it.where(True)
+        self.it.measure("area")
+        for n, at in enumerate(((.1, .5), (.2, .5), (.3, .5), (.4, .5)), 1):
+            self.flat(at, n)
+            self.room.answer(seen(True))
+            self.assertEqual((len(self.it.ends), self.it.done, self.it.to_come), (n, [], max(3 - n, 1)))
+        self.it.click(A, (.7, .7), 3.)  # a fifth one, which is taken back
+        self.room.answer(places(5))
+        self.room.answer(places(5))
+        self.room.answer(seen(True))
+        self.assertTrue(self.it.back())
+        self.it.click(A, (.001, .626), 3.)  # the first corner again, where the room says it is
+        self.assertEqual((len(self.it.done), self.it.ends, len(self.it.done[0].ends)), (1, [], 4))
+        self.room.answer(places(4, value=250000., give=5000., around=2000.))
+        self.assertEqual(self.texts(), ["0.25 ± 0.005 m², 2000 mm around"])
+        self.assertFalse(self.it.finish())
+
+    def test_enter_closes_an_area_of_three_corners(self):
+        self.it.where(True)
+        self.it.measure("area")
+        for n, at in enumerate(((.1, .5), (.2, .5)), 1):
+            self.flat(at, n)
+            self.room.answer(seen(True))
+            self.assertFalse(self.it.finish())
+        self.flat((.3, .6), 3)
+        self.room.answer(seen(True))
+        self.assertTrue(self.it.finish())
+        self.room.answer(places(3, value=5210., give=80., around=400.))
+        self.assertEqual(self.texts(), ["52.1 ± 0.8 cm², 400 mm around"])
+
+    def test_an_area_is_kept(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            photo = folder / "a.jpg"
+            photo.touch()
+            ends = [End(photo, {photo: (float(n), 2., 3.)}, ("K1", "+Z"), sure=True) for n in range(5)]
+            self.it.done = [Taken("area", ends, self.room, 250000., 5000., 2000., known=True)]
+            kept = json.loads(json.dumps(self.it.write(folder)))
+            self.it.read(kept, folder)
+            self.assertEqual((len(self.it.done[0].ends), self.it.done[0].text), (5, "0.25 ± 0.005 m², 2000 mm around"))
+            kept[0]["ends"] = kept[0]["ends"][:2]
+            self.it.read(kept, folder)
+            self.assertEqual(self.it.done, [])
+
     def test_steps_back(self):
         self.distance()
         self.sure((.2, .2))
@@ -335,6 +434,8 @@ class Clicks(unittest.TestCase):
 
     def test_digits(self):
         self.assertEqual([written("distance", 100.04, .3), written("height", 267.2, 5.4), written("angle", 90.2, 1.4)], ["100 ± 0.3 mm", "267 ± 5 mm", "90 ± 1°"])
+        self.assertEqual([written("area", 1234567., 20000.), written("area", 1234567., 1200.), written("area", 99000., 50.), written("area", 400., 30.)],
+                         ["1.23 ± 0.02 m²", "1.235 ± 0.001 m²", "990 ± 0.5 cm²", "4 ± 0.3 cm²"])
 
 
 if __name__ == "__main__":

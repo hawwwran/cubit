@@ -12,6 +12,7 @@ from . import detect
 from .i18n import _
 from .pins import PinnedPhoto, numbered
 from .projects import Pin, Project, Size, photo_paths
+from .setnote import SetNote
 from .takenlist import line
 from .widgets import Photo, choose_photos, toast
 
@@ -34,6 +35,7 @@ class Composer(Gtk.Box):
     __gsignals__ = {
         "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object, object)),  # the text, the photos, the pins, the sizes
         "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "photos": (GObject.SignalFlags.RUN_FIRST, None, ()),  # one was added to the project, or removed
     }
 
     def __init__(self):
@@ -47,6 +49,8 @@ class Composer(Gtk.Box):
         self.strip_scroll = Gtk.ScrolledWindow(child=self.strip, vscrollbar_policy=Gtk.PolicyType.NEVER,
                                                propagate_natural_height=True, visible=False)
         self.append(self.strip_scroll)
+        self.note = SetNote()  # about the project's photos with those that are being added
+        self.append(self.note)
         self.pins: List[Pin] = []
         self.sizes: List[Size] = []
 
@@ -114,6 +118,7 @@ class Composer(Gtk.Box):
             self.strip.remove(child)
         self.pins, self.sizes = [], []
         self.strip_scroll.set_visible(False)
+        self.note.show([])
 
     def set_pins(self, pins: List[Pin]) -> None:
         """What is marked in the photos, for the message being written."""
@@ -152,12 +157,18 @@ class Composer(Gtk.Box):
         self.strip.append(photo)
         self.strip_scroll.set_visible(True)
         detect.examine(path, photo.set_found)
+        self._show_note()
+
+    def _show_note(self) -> None:
+        self.emit("photos")
+        self.note.show([self.project.path / name for name in self.project.photos()] if self.photos() else [])
 
     def _remove(self, photo) -> None:
         self.project.remove(photo.relative)
         self.strip.remove(photo)
         self.set_pins([pin for pin in self.pins if pin.photo != photo.relative])
         self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
+        self._show_note()
         self._refresh()
 
     def add_files(self, paths: List[Path]) -> None:

@@ -40,6 +40,7 @@ class ModelTool(Tool):
         zero.changed.append(self.refresh)
         zero.joined.append(self._joined)
         self.models: List[Standing] = []
+        self.moved: List[Callable[[], None]] = []  # who wants to know that a model may stand elsewhere
         self.chosen: Optional[Standing] = None  # always one that is shown
         self._begin = path
         self._pointed: Optional[Path] = None  # its row is under the pointer
@@ -474,6 +475,25 @@ class ModelTool(Tool):
         self._show_list()
         self.page.show_row()
         self.page.touched()
+        for told in self.moved:
+            told()
+
+    # --- for the tool that measures
+    def touch(self, x: float, y: float) -> Optional[Tuple[str, Vector]]:
+        """The model seen at that place of the photo's canvas, the nearest one, and the point of it that is
+        meant there: see Standing.touch."""
+        photo, frame, best = self.page.photo, self.page.canvas.frame(), None
+        for model in self.visible:
+            point = model.touch(photo, frame, x, y)
+            where = point and model.seen(photo, point)
+            if where and (not best or where[1] < best[0]):
+                best = where[1], model.path.name, point
+        return best and best[1:]
+
+    def seen(self, name: str, point: Vector, photo: Path) -> Optional[Tuple[Spot, float]]:
+        """Where in a photo, 0 to 1, a point of the model with this name is, and how far from the camera."""
+        model = next((model for model in self.models if model.path.name == name), None)
+        return model.seen(photo, point) if model else None
 
     def _show_models(self) -> None:
         frame, seen = self.page.canvas.frame(), []

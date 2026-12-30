@@ -1,14 +1,17 @@
 """How good a photo is for measuring, as toolbox/measuring-cube/scripts/cube.py grades it: what the
-grade means, what lowers it, and what to do better next time. No GTK."""
+grade means, what lowers it, and what to do better next time. And what a set of photos is good for
+together. No GTK."""
 
 from __future__ import annotations
 
-from typing import Dict, List, NamedTuple, Optional, Tuple
+import math
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .i18n import _, number
 
 GOOD, FAIR, BAD = "good", "fair", "bad"
 FINE = 7  # from this grade on nothing has to be done
+APART, WIDE = 12., 35.  # degrees between two views of a cube: less than the first tells little of depths, from the second on they are exact
 
 
 class Check(NamedTuple):
@@ -77,3 +80,64 @@ def _value(check: Check) -> str:
     if check.name == "exact":
         return f"± {number(10 * float(check.value), 0)} mm" if float(check.value) < 50 else "?"
     return {GOOD: _("good"), FAIR: _("poor"), BAD: _("bad")}[check.level] if check.name != "cube" else _("No cube")
+
+
+class Advice(NamedTuple):
+    """What a set of photos is good for, and what would make it better."""
+    level: str
+    title: str
+    tips: Tuple[str, ...]
+
+
+def _spread(eyes: Sequence[Dict[str, Tuple[float, ...]]]) -> Optional[float]:
+    """The widest angle between two views of the same cube, in degrees; None when no cube is in two photos."""
+    widest = None
+    for i, first in enumerate(eyes):
+        for second in eyes[i + 1:]:
+            for a, b in ((first[name], second[name]) for name in first.keys() & second.keys()):
+                size = math.hypot(*a) * math.hypot(*b)
+                if size:
+                    angle = math.degrees(math.acos(max(-1., min(1., sum(p * q for p, q in zip(a, b)) / size))))
+                    widest = angle if widest is None else max(widest, angle)
+    return widest
+
+
+def advice(found: Sequence) -> Optional[Advice]:
+    """For photos, each as detect.Found tells of it (its `quality` and `eyes`), or None for one that could not be
+    examined. None when there is nothing to say. Single photos are told by the colour of their grade, which each one shows."""
+    known = [one for one in found if one and one.quality]
+    if not known:
+        return None
+    measured = [one for one in known if one.quality.use and one.eyes]
+    without = [one for one in known if not one.eyes]
+    weak = [one for one in known if one.eyes and not one.quality.use]
+    poor = [one for one in measured if one.quality.level == FAIR]
+    tips: List[str] = []
+    if not measured:
+        if not weak:
+            return Advice(BAD, _("No photo shows the cube"), (_TIPS["cube"],))
+        level, title = BAD, _("No photo is good enough to measure in")
+    elif len(measured) == 1:
+        level, title = FAIR, _("One photo to measure in")
+        tips.append(_("It is enough for what lies in the plane of a side of the cube, like the floor it stands on. For heights, depths and models "
+                      "add a photo from another side, about a quarter of the way around."))
+    else:
+        spread = _spread([one.eyes for one in measured])
+        level, title = GOOD, _("Photos to measure in: {count}").format(count=len(measured))
+        if spread is None:
+            level, title = FAIR, _("The photos do not show the same cube")
+            tips.append(_("A cube that stays where it is and is in every photo ties the photos together most reliably."))
+        elif spread < APART:
+            level, title = FAIR, _("The photos are taken from almost the same place")
+            tips.append(_("Depths show only when the views differ. Take one more from the side, about a quarter of the way around what you measure."))
+        elif spread < WIDE:
+            tips.append(_("A wider turn around what you measure, up to a quarter circle, would make depths more exact."))
+        else:
+            tips.append(_("They show the cube from different sides, so what two of them show can be measured anywhere."))
+    if weak:
+        tips.append(_("Photos with a red grade ({count}) are too bad to measure in. {tip}").format(count=len(weak), tip=weak[0].quality.rows()[0].tip))
+    if poor:
+        tips.append(_("Photos with an orange grade ({count}) may make the results less exact. {tip}").format(count=len(poor), tip=poor[0].quality.rows()[0].tip))
+    if without and measured:
+        tips.append(_("Photos without the cube ({count}) are only for looking.").format(count=len(without)))
+    return Advice(level, title, tuple(tips))

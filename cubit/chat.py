@@ -15,6 +15,7 @@ from .i18n import _, steps
 from .pins import PinnedPhoto, numbered
 from .projects import IMAGE_TYPES, pins_of, sizes_of, split_answers, split_question
 from .session import INTERRUPTED, Session
+from .setnote import SetNote
 from .takenlist import SizeList
 from .viewer import VIEWED, ModelCard
 from .widgets import FileCard, PhotoGrid, Preview, RichText, hug
@@ -48,8 +49,9 @@ class UserMessage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=56)
         pins = pins_of(message)
         photos = list(dict.fromkeys([*(message.get("photos") or []), *(pin.photo for pin in pins)]))
+        self._photos = None
         if photos:
-            grid = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
+            grid = self._photos = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
             for relative in photos:
                 photo = PinnedPhoto(folder / relative, PhotoGrid.LEAST, numbered(pins, relative), on_open=on_look)
                 detect.examine(folder / relative, photo.set_found)
@@ -62,6 +64,15 @@ class UserMessage(Gtk.Box):
                               focusable=False, css_classes=["bubble", "mine"])
             self.append(hug(label, end=True))
         self.append(Gtk.Label(label=clock(message.get("ts", 0)), xalign=1, css_classes=["stamp"]))
+
+    def take_note(self, note: Gtk.Widget) -> bool:
+        """Puts the note about the project's photos under its own; False when it has none."""
+        if not self._photos:
+            return False
+        if note.get_parent():
+            note.get_parent().remove(note)
+        self.insert_child_after(note, self._photos)
+        return True
 
 
 class Answer(Gtk.Box):
@@ -234,6 +245,7 @@ class ChatView(Gtk.Stack):
         self._timer = 0
         self._pending = 0
         self._day = ""
+        self.note = SetNote(halign=Gtk.Align.END)  # under the photos that were sent last, about all the project's photos
 
         self.column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, css_classes=["chat"])
         self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -292,6 +304,7 @@ class ChatView(Gtk.Stack):
         self.hero.set_label(session.project.name)
         for message in session.messages:
             self._add(message)
+        self._note()
         if self._last and not session.running:
             self._last.offer()
         self._stick = True
@@ -305,7 +318,9 @@ class ChatView(Gtk.Stack):
             self._day = name
             self.column.append(Gtk.Label(label=name, halign=Gtk.Align.CENTER, css_classes=["day"]))
         if message["role"] == "user":
-            self.column.append(UserMessage(message, folder, self.on_look))
+            mine = UserMessage(message, folder, self.on_look)
+            self.column.append(mine)
+            mine.take_note(self.note)
             return
         answer = self._last = Answer(message, folder, self)
         self.column.append(answer)
@@ -317,12 +332,18 @@ class ChatView(Gtk.Stack):
         else:
             answer.finish()
 
+    def _note(self) -> None:
+        project = self.session.project
+        self.note.show([project.path / name for name in project.photos()])
+
     def _added(self, _session, message) -> None:
         self._stick = True
         if self._last:
             self._last.withdraw()
         self.set_visible_child_name("chat")
         self._add(message)
+        if message["role"] == "user":
+            self._note()
 
     def _tick(self) -> bool:
         if self._live and self.session.running:

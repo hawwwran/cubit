@@ -13,6 +13,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Photos are checked as you add them:** each one shows which cube is in it, or that none is, and a grade
   from 1 to 10 for how well it can be measured. Green is good, orange may make the results less exact, and in
   a red photo the agent does not measure. A click on the grade tells what lowers it and how to take a better one.
+- **A note about the photos together:** under the photos, what the set is good for, and which photo more
+  would help: one from another side when they are all taken from the same place, or a better one in place of a bad one.
 - **A chat as in a messenger:** when the agent needs to know something, it asks and waits; the
   project then says *Waiting for your answer*, and the answers it offers can be clicked.
 - **Nothing is lost** when the work fails or Cubit is closed: *Try again* goes on with it.
@@ -35,17 +37,22 @@ computer does the work, asks when something is unclear, and sends back pictures 
   and OBJ do not say their unit; Cubit takes millimetres and shows the size.
 - **Pointing at things:** mark places in a photo and write about them by their numbers, for example what
   is wrong with the model there.
-- **Measuring on photos:** distances, heights and angles between any places that two photos show.
+- **Measuring on photos:** distances, heights, angles and areas between any places that two photos show.
   Click a place; Cubit works out where all the photos were taken from and looks for the place in
   another one, beside the first. When it is not sure it asks you to point at the place there, on a line
   where it must be. Every number comes with how exact it is, and all of them are in a list, to highlight,
   hide or remove. The list stays with the project; it can be copied as text, or sent to the agent with a message. On the plane of a side of a cube, which you choose, one photo is enough; what no other
-  photo confirms is marked with ≈.
+  photo confirms is marked with ≈. An area is clicked corner by corner and closed at the first one; it comes with the length around it.
+- **Whether it fits:** a measurement can end on a model that stands in the photo, at its corner, its edge or a
+  point of its face. It then goes with the model: move the model and the number tells how much room is left.
 - **Saving a photo with all that:** the models and measurements that are shown, drawn into the photo in its full size.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,
   area or diameter, and click two for the distance or angle between them. A cut shows the inside
   of the model, and what it cuts through can be measured too.
 - Work goes on in one project while you look at another.
+- **Projects as files:** *Export* in a project's menu saves it as one zip, with its photos, conversation,
+  models and results. *Import project* in the main menu, or the file dropped on the list of projects, takes
+  it in again as a new project, also on another computer. The list shows how many photos and models each project has.
 - Czech on a Czech system, English elsewhere.
 
 The cubes (100 mm, printed in two colours) are in [`cube/`](cube/): files to print, how to put
@@ -112,11 +119,12 @@ someone who sets out to break it.
 | File | What it does |
 |---|---|
 | `projects.py`, `settings.py`, `paths.py` | what is on disk |
+| `archive.py` | a project as one zip, and taking one in again: only what a project is made of |
 | `agent.py` | what both agents share: instructions, the prompt, their work in the user's words |
 | `claude.py`, `codex.py` | each agent's command line, limits and output |
 | `agents.py` | their common interface, and which one is used |
 | `toolbox.py`, `toolbox/` | the skill, its scripts, `with-solidcraft.sh` that hands the agent the installed SolidCraft, `setup.sh` that checks and prepares the computer, `skill.sh` that puts the skill into the agent |
-| `detect.py`, `quality.py` | the cubes in a photo, its grade and the place of its camera, from the skill's script; what the grade means |
+| `detect.py`, `quality.py`, `setnote.py` | the cubes in a photo, its grade and the place of its camera, from the skill's script; what the grade means, and what the photos are good for together; the note that says so |
 | `session.py` | one project's conversation and the run behind it |
 | `mesh.py`, `scene.py`, `sceneview.py`, `viewer.py` | 3MF models: reading them, drawing them with OpenGL, the widget for it, the card and the page that show them |
 | `shapes.py`, `picking.py` | The edges, faces and round parts of a model, its cuts, distances; what the pointer is at |

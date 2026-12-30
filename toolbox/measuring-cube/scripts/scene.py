@@ -426,6 +426,17 @@ class Scene:
         return X
 
     @staticmethod
+    def away(cam, i, x, far):
+        """the place seen at x this far from the camera: a point of a model that the app has put into the photo"""
+        D = cam.rays(i, x[None])[0]; return cam.eye(i) + far*D/np.linalg.norm(D)
+
+    def carried(self, cubes, X):
+        """the same place among other cubes: a model stands by a cube, so its points go with the nearest one"""
+        c = min(self.cubes, key=lambda c: np.linalg.norm(self.cubes[c][1]-X))
+        if cubes is self.cubes or c not in cubes: return X
+        (R, t), (Q, s) = self.cubes[c], cubes[c]; return Q @ R.T @ (X-t) + s
+
+    @staticmethod
     def over(cam, i, x, foot, way):
         """how far from the foot along `way` is what is seen at x"""
         D = cam.rays(i, x[None])[0]; D = D/np.linalg.norm(D); e = cam.eye(i); c = D @ way; w = foot-e
@@ -443,17 +454,19 @@ class Scene:
         for n, end in enumerate(ends):
             seen = [(i, x+noise(s), s) for i, x, s in end['seen']]
             if kind == 'height' and n: way = self.way(cam, cubes, ends); out.append(out[0] + self.over(cam, *seen[0][:2], out[0], way)*way)
+            elif end.get('far'): out.append(self.carried(cubes, self.away(self.cam, *end['seen'][0][:2], end['far'])))
             elif end['on'] and len(seen) == 1: out.append(self.meet(cam, cubes, *seen[0][:2], end['on']))
             else: out.append(self.place(cam, seen))
         return out
 
     @staticmethod
     def value(kind, P):
+        if kind == 'area': return float(np.linalg.norm(sum(np.cross(a, b) for a, b in zip(P, P[1:] + P[:1])))/2)     # of what the outline covers in its own plane
         if kind != 'angle': return float(np.linalg.norm(P[0]-P[1]))
         a, b = P[0]-P[1], P[2]-P[1]; return float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b)), a @ b)))
 
     def measure(self, kind, ends):
-        ends = [dict(on=end.get('on'), seen=[(self.at.index(i), np.array([x, y], float), max(s, READ)) for i, x, y, s in end['seen']]) for end in ends]; P = self.places(kind, self.cam, self.cubes, ends); out = dict(spots=[], off=[], guide={})
+        ends = [dict(on=end.get('on'), far=end.get('far'), seen=[(self.at.index(i), np.array([x, y], float), max(s, READ)) for i, x, y, s in end['seen']]) for end in ends]; P = self.places(kind, self.cam, self.cubes, ends); out = dict(spots=[], off=[], guide={})
         def shown(X): return {self.at[j]: q[0].round(1).tolist() for j in range(len(self.at)) for q, z in [self.cam.pixel(j, X[None])] if z[0] > 1 and (q[0] >= 0).all() and (q[0] < self.cam.wh[j]).all()}
         for X, end in zip(P, ends):
             off = [np.linalg.norm(self.cam.pixel(i, X[None])[0][0]-x) for i, x, _ in end['seen']]; out['off'].append(round(float(np.nan_to_num(max(off), nan=1e4)), 1)); out['spots'].append(shown(X))
@@ -462,7 +475,7 @@ class Scene:
             for j in range(len(self.at)):
                 p, z = self.cam.pixel(j, line); ok = (z > 60) & np.isfinite(p).all(1) & (p > -500).all(1) & (p < self.cam.wh[j]+500).all(1); n = len(ok) if ok.all() else int(ok.argmin())
                 if n > 1: out['guide'][self.at[j]] = p[:n].round(1).tolist()
-        if len(P) == (3 if kind == 'angle' else 2):
+        if len(P) > 2 if kind == 'area' else len(P) == (3 if kind == 'angle' else 2):
             rough = [dict(end, seen=[(i, x, max(s, off/2)) for i, x, s in end['seen']]) for end, off in zip(ends, out['off'])]     # rays that miss each other were not read that exactly
             if kind == 'height': rough[1] = ends[1]
             rng = np.random.default_rng(0); tried = []; value = self.value(kind, P)
@@ -470,7 +483,8 @@ class Scene:
                 try: tried.append(self.value(kind, self.places(kind, cam, cubes, rough, lambda s: rng.normal(0, s, 2))))
                 except ValueError: pass
             sure = len(tried) > 2*len(self.others)      # else it is at the edge of what can be seen at all
-            out.update(value=round(value, 2), give=round(2*max(float(np.sqrt(np.mean(np.square(np.array(tried)-value)))), .2 if kind == 'angle' else .002*value), 2) if sure else None)
+            out.update(value=round(value, 2), give=round(2*max(float(np.sqrt(np.mean(np.square(np.array(tried)-value)))), .2 if kind == 'angle' else (.004 if kind == 'area' else .002)*value), 2) if sure else None)
+            if kind == 'area': out['around'] = round(float(sum(np.linalg.norm(a-b) for a, b in zip(P, P[1:] + P[:1]))), 1)
         return out
 
 

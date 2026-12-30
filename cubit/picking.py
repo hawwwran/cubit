@@ -7,7 +7,7 @@ import math
 from typing import List, Optional, Tuple
 
 from .scene import Hit, Look
-from .shapes import Cut, Edge, Line, Point, Round, Shape, Shapes, Vector, add, dot
+from .shapes import Curve, Cut, Edge, Line, Point, Round, Shape, Shapes, Vector, add, dot
 
 CORNER, EDGE = 10, 8  # pixels
 
@@ -34,6 +34,17 @@ def _remaining(line: Line, cut: Cut) -> Optional[Line]:
         return None
     middle = add(line.start, add(line.end, line.start, -1), a / (a - b))
     return Line(line.start, middle) if b > 0 else Line(middle, line.end)
+
+
+def place(shapes: Optional[Shapes], model, look: Look, hit: Hit) -> Vector:
+    """The point of a model that is meant: its corner, the nearest point of its edge, or the place on
+    the face. Without `shapes`, which take a while to find, always the last."""
+    shape = under(shapes, None, look, hit) if shapes else None
+    if isinstance(shape, Point):
+        return shape.at
+    if isinstance(shape, (Line, Curve, Round)):
+        return _nearest(look, shape, hit.x, hit.y)[1]
+    return look.onto(hit.x, hit.y, model.facets[hit.triangle], model.vertices[model.corners[hit.triangle * 3]])
 
 
 def under(shapes: Shapes, cut: Optional[Cut], look: Look, hit: Hit, faces_only: bool = False) -> Shape:

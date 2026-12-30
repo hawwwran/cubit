@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from . import agents, detect, settings as settings_store, toolbox
+from . import agents, archive, detect, settings as settings_store, toolbox
 from .chat import ChatView, day
 from .composer import Composer
 from .exporting import export
@@ -25,6 +26,7 @@ from .room import Rooms
 from .session import Session
 from .setup_dialog import SetupDialog, check
 from .toolbox import Status
+from .widgets import save_as
 from .zero import Zero
 
 
@@ -40,9 +42,17 @@ class ProjectRow(Gtk.ListBoxRow):
         box = Gtk.Box(spacing=8, margin_top=8, margin_bottom=8, margin_start=6, margin_end=2)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
         self.name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.time = Gtk.Label(xalign=0, css_classes=["caption", "dim-label"])
+        self.time = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption", "dim-label"])
+        below = Gtk.Box(spacing=5)
+        below.append(self.time)
+        self.counts = {}
+        for kind, icon in (("photos", "image-x-generic-symbolic"), ("models", "cubit-model-symbolic")):
+            pill = self.counts[kind] = Gtk.Box(spacing=3, css_classes=["count"], valign=Gtk.Align.CENTER)
+            pill.append(Gtk.Image(icon_name=icon, pixel_size=11))
+            pill.append(Gtk.Label())
+            below.append(pill)
         text.append(self.name)
-        text.append(self.time)
+        text.append(below)
         box.append(text)
         self.spinner = Gtk.Spinner(visible=False)
         box.append(self.spinner)
@@ -59,7 +69,7 @@ class ProjectRow(Gtk.ListBoxRow):
         box.append(self.more)
         self.set_child(box)
         actions = Gio.SimpleActionGroup()
-        for name in ("rename", "folder", "delete"):
+        for name in ("rename", "folder", "export", "delete"):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, n=name: getattr(self.get_root(), f"project_{n}")(self.project))
             actions.add_action(action)
@@ -76,6 +86,11 @@ class ProjectRow(Gtk.ListBoxRow):
         self.time.set_css_classes(["caption", "waiting" if waiting else "dim-label"])
         self.spinner.set_visible(running)
         self.spinner.set_spinning(running)
+        for kind, words, count in (("photos", _("Photos: {count}"), len(self.project.photos())), ("models", _("Models: {count}"), len(self.project.models()))):
+            pill = self.counts[kind]
+            pill.set_visible(count > 0)
+            pill.set_tooltip_text(words.format(count=count))
+            pill.get_last_child().set_label(str(count))
 
 
 class Window(Adw.ApplicationWindow):
@@ -94,6 +109,7 @@ class Window(Adw.ApplicationWindow):
         self.main = Adw.NavigationPage(title="Cubit", child=self.split)
         self.views = Adw.NavigationView()  # a model opens over everything else
         self.views.add(self.main)
+        self.views.connect("popped", lambda *_a: self.current and self._count(self.current.project))  # models may have come or gone
         self.toasts.set_child(self.views)
         self.set_content(self.toasts)
         narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
@@ -103,7 +119,7 @@ class Window(Adw.ApplicationWindow):
         self.split.set_sidebar(self._sidebar())
         self.split.set_content(self._content())
         self.connect("close-request", self._close)
-        for name, action, keys in (("new-project", self.new_project, "<Control>n"), ("preferences", self.show_preferences, "<Control>comma"),
+        for name, action, keys in (("new-project", self.new_project, "<Control>n"), ("import-project", self.import_project, ""), ("preferences", self.show_preferences, "<Control>comma"),
                                    ("setup", self.show_setup, ""), ("add-photos", lambda: self.current and self.composer.choose(), "<Control>o")):
             entry = Gio.SimpleAction.new(name, None)
             entry.connect("activate", lambda _a, _p, f=action: f())
@@ -127,6 +143,7 @@ class Window(Adw.ApplicationWindow):
         brand.append(Gtk.Label(label="Cubit", css_classes=["sidebar-title"]))
         header.pack_start(brand)
         menu = Gio.Menu()
+        menu.append(_("Import project"), "win.import-project")
         menu.append(_("Preferences"), "win.preferences")
         menu.append(_("Setup"), "win.setup")
         menu.append(_("About Cubit"), "app.about")
@@ -140,10 +157,15 @@ class Window(Adw.ApplicationWindow):
         self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.list.connect("row-activated", lambda _l, row: self.open(row.project))
         box.append(Gtk.ScrolledWindow(child=self.list, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        box.add_css_class("projects")
+        target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)  # a project from a file
+        target.connect("drop", lambda _t, files, _x, _y: self._import([Path(f.get_path()) for f in files.get_files() if f.get_path()]) or True)
+        box.add_controller(target)
         view.set_content(box)
         self.row_menu = Gio.Menu()
         self.row_menu.append(_("Rename"), "project.rename")
         self.row_menu.append(_("Open folder"), "project.folder")
+        self.row_menu.append(_("Export"), "project.export")
         self.row_menu.append(_("Delete"), "project.delete")
         return view
 
@@ -166,6 +188,7 @@ class Window(Adw.ApplicationWindow):
         self.chat = ChatView(self.composer.set_words, self.show_setup, self.look_at, self.look_at_model)
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda *_a: self.current and self.current.stop())
+        self.composer.connect("photos", lambda *_a: self.current and self._count(self.current.project))
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         column.append(self.chat)
         column.append(Adw.Clamp(child=self.composer, maximum_size=804, tightening_threshold=640, margin_start=12, margin_end=12, margin_bottom=14))
@@ -210,6 +233,12 @@ class Window(Adw.ApplicationWindow):
         if not paths:
             self.toast(_("These files cannot be read. Try the + button."))
             return False
+        packed = [path for path in paths if path.name.lower().endswith(archive.SUFFIX)]
+        if packed:
+            self._import(packed)
+            paths = [path for path in paths if path not in packed]
+            if not paths:
+                return True
         if not self.current:
             self.open(self._create(_("New project")))
         models = [path for path in paths if path.suffix.lower() in ADDED_TYPES]
@@ -231,6 +260,7 @@ class Window(Adw.ApplicationWindow):
         for model in models:
             def added(_made, trouble, name=model.name):
                 self.toast(f"{name}: {trouble}" if trouble else _("{name} is added").format(name=name))
+                self._count(project)
             add_model(project, model, added)
 
     # --- projects
@@ -244,6 +274,12 @@ class Window(Adw.ApplicationWindow):
 
     def _row(self, project: Project) -> Optional[ProjectRow]:
         return next((row for row in self.list if row.project.id == project.id), None)
+
+    def _count(self, project: Project) -> None:
+        """Its photos or models may be others now."""
+        row = self._row(project)
+        if row:
+            row.refresh(self.session(project).running)
 
     def _create(self, name: str) -> Project:
         project = self.store.create(name)
@@ -303,6 +339,54 @@ class Window(Adw.ApplicationWindow):
     def project_folder(self, project: Project) -> None:
         Gtk.FileLauncher.new(Gio.File.new_for_path(str(project.path))).launch(self, None, None)
 
+    def project_export(self, project: Project) -> None:
+        def write(target: Path, done: Callable[[str], None]) -> None:
+            def work():
+                try:
+                    archive.pack(project, target)
+                    trouble = ""
+                except (OSError, ValueError, RuntimeError) as error:  # the last two are what zipfile raises for a file it cannot hold
+                    trouble = getattr(error, "strerror", None) or str(error)
+                GLib.idle_add(lambda: done(trouble) and False)
+            threading.Thread(target=work, daemon=True).start()
+        save_as(self, archive.file_name(project), _("Export the project"), write)
+
+    def import_project(self) -> None:
+        kinds = Gtk.FileFilter(name=_("Cubit projects (zip)"))
+        kinds.add_suffix("zip")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(kinds)
+
+        def chosen(source, result):
+            try:
+                files = source.open_multiple_finish(result)
+            except GLib.Error:
+                return  # closed
+            self._import([Path(f.get_path()) for f in files if f.get_path()])
+        Gtk.FileDialog(title=_("Import project"), filters=filters).open_multiple(self, None, chosen)
+
+    def _import(self, files: List[Path]) -> None:
+        """Each file becomes a new project; the last one is opened."""
+        def taken(projects: List[Optional[Project]]) -> None:
+            for file, project in zip(files, projects):
+                if project:
+                    self.list.prepend(ProjectRow(project, self.row_menu))
+                self.toast(_("“{name}” is imported").format(name=project.name) if project else _("{name} is not a Cubit project").format(name=file.name))
+            came = [project for project in projects if project]
+            if came:
+                self.open(came[-1])
+
+        def work():
+            projects = []
+            for file in files:
+                try:
+                    projects.append(archive.unpack(file, self.store))
+                except archive.Unfit:
+                    projects.append(None)
+            GLib.idle_add(lambda: taken(projects) and False)
+        if files:
+            threading.Thread(target=work, daemon=True).start()
+
     def project_delete(self, project: Project) -> None:
         dialog = Adw.AlertDialog(heading=_("Delete “{name}”?").format(name=project.name),
                                  body=_("Its photos, conversation and results will be deleted for good."))
@@ -349,7 +433,7 @@ class Window(Adw.ApplicationWindow):
         project = self.current.project
         rooms = Rooms(project.path / ".scene.json")
         over = ModelTool(project, Zero(project, rooms), self._find_place, model)
-        return [over, PhotoMeasure(project, rooms, self._write_sizes), self._pin_tool(over.shown)]
+        return [over, PhotoMeasure(project, rooms, self._write_sizes, over), self._pin_tool(over.shown)]
 
     def _pin_tool(self, over: Callable[[], str]) -> PinTool:
         return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, self._write, over)

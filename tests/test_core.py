@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from cubit import agent, agents, claude, codex, host, markup, mesh, projects, scene, settings, toolbox  # noqa: E402
+from cubit import agent, agents, archive, claude, codex, host, markup, mesh, projects, scene, settings, toolbox  # noqa: E402
 
 
 class Scratch(unittest.TestCase):
@@ -130,6 +130,25 @@ class Projects(Scratch):
         for data in (None, {}, {"score": "x", "use": True, "checks": {}}):
             self.assertIsNone(Quality.read(data))
 
+    def test_what_the_photos_are_good_for_together(self):
+        from cubit.detect import Found
+        from cubit.quality import Quality, advice
+
+        def photo(score, eye=(0., -500., 300.), cube="K1"):
+            checks = {"sharp": {"score": score, "value": 1}} if cube else {"cube": {"score": 1, "value": 0}}
+            return Found([cube] if cube else [], Quality.read({"score": score, "use": score >= 4, "checks": checks}), {cube: eye} if cube else {})
+        front, side, near = photo(9), photo(9, (500., 0., 300.)), photo(9, (30., -500., 300.))
+        self.assertEqual([advice(found) for found in ([], [None], [Found(["K1"], None, {})])], [None] * 3)
+        self.assertEqual(advice([photo(1, cube="")]).level, "bad")
+        self.assertEqual((advice([photo(2)]).level, len(advice([photo(2)]).tips)), ("bad", 1))
+        alone = advice([front, photo(2), photo(1, cube="")])
+        self.assertEqual((alone.level, len(alone.tips)), ("fair", 3))
+        self.assertTrue("red" in alone.tips[1] and "(1)" in alone.tips[2])
+        self.assertEqual((advice([front, near]).level, advice([front, photo(9, cube="K2")]).level), ("fair", "fair"))
+        self.assertNotEqual(advice([front, near]).title, advice([front, photo(9, cube="K2")]).title)
+        good = advice([front, None, side, photo(5, (-500., 0., 300.))])
+        self.assertEqual((good.level, "3" in good.title, "orange" in good.tips[-1]), ("good", True, True))
+
     def test_where_models_were_put(self):
         store = projects.Store(self.dir / "p")
         project = store.create("Room")
@@ -160,6 +179,93 @@ class Projects(Scratch):
         photos, other = projects.photo_paths([self.dir, self.dir / "b.txt"])
         self.assertEqual([p.name for p in photos], ["a.JPG"])
         self.assertEqual([p.name for p in other], ["b.txt"])
+
+
+class Archive(Scratch):
+    def project(self):
+        project = projects.Store(self.dir / "p").create("Kuchyňský stůl")
+        for name, content in (("photos/a.jpg", b"photo"), ("results/table.3mf", b"model"), ("work/notes/plan.txt", b"plan"), (".scene.json", b"{}"),
+                              ("work/.claude/settings.json", b"{}"), ("work/CLAUDE.md", b"do this"), (".claude/settings.json", b"{}"), ("stray.txt", b"x")):
+            (project.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (project.path / name).write_bytes(content)
+        (project.path / "photos" / "link.jpg").symlink_to("/etc/hostname")
+        project.session, project.extra = "s1", {"measurements": [{"kind": "distance"}]}
+        project.append({"role": "user", "text": "hi", "photos": ["photos/a.jpg"]})
+        return project
+
+    def test_odd_values_do_not_come_in_and_old_photos_go_out(self):
+        project = self.project()
+        os.utime(project.path / "photos" / "a.jpg", (0, 0))
+        project.append({"role": "assistant", "blocks": [{"t": "text", "text": "ok"}, {"t": 1}, "x"], "ts": "soon", "seconds": [1], "error": 5})
+        project.append({"role": "system", "text": "x"})
+        about = json.loads((project.path / "project.json").read_text())
+        (project.path / "project.json").write_text(json.dumps({**about, "updated": "x", "created": 1e30, "agent": 7, "waiting": "yes"}))
+        packed = self.dir / "odd.cubit.zip"
+        archive.pack(project, packed)
+        back = archive.unpack(packed, projects.Store(self.dir / "q"))
+        self.assertEqual((back.updated, back.created, back.agent, back.waiting), (0., 0., "claude", False))
+        self.assertEqual([(m["role"], m["ts"]) for m in back.messages()], [("user", 0.), ("assistant", 0.)])
+        last = back.messages()[-1]
+        self.assertEqual((last["blocks"], last["seconds"], last["error"]), ([{"t": "text", "text": "ok"}], 0., ""))
+
+    def test_a_project_comes_back_as_it_was(self):
+        project = self.project()
+        packed = self.dir / archive.file_name(project)
+        archive.pack(project, packed)
+        self.assertEqual(packed.name, "kuchynsky-stul.cubit.zip")
+        with zipfile.ZipFile(packed) as inside:
+            self.assertEqual(sorted(inside.namelist()), [".scene.json", "chat.jsonl", "photos/a.jpg", "project.json", "results/table.3mf", "work/notes/plan.txt"])
+        store = projects.Store(self.dir / "elsewhere")
+        again = archive.unpack(packed, store)
+        self.assertEqual((again.name, again.session, again.measurements(), again.photos(), again.models()), ("Kuchyňský stůl", "", [{"kind": "distance"}], ["photos/a.jpg"], ["results/table.3mf"]))
+        self.assertEqual(((again.path / "work/notes/plan.txt").read_bytes(), again.messages()[0]["text"]), (b"plan", "hi"))
+        self.assertNotEqual(again.id, project.id)
+        self.assertEqual([p.id for p in store.list()], [again.id])
+        self.assertEqual(sorted(p.name for p in store.root.iterdir()), [again.id])
+
+    def test_only_what_a_project_is_made_of_is_taken_in(self):
+        packed = self.dir / "evil.zip"
+        chat = [{"role": "user", "text": "a", "photos": ["photos/a.jpg", "../../secret.jpg", "/etc/passwd"], "pins": [{"photo": "../x.jpg", "x": 1, "y": 1}, {"photo": "photos/a.jpg", "x": 1, "y": 1}],
+                 "sizes": [{"number": 1, "kind": "distance", "text": "1 mm", "places": [{"/etc/passwd": [1, 2]}]}]}, {"role": "assistant", "files": "results/x.png"}]
+        with zipfile.ZipFile(packed, "w") as inside:
+            inside.writestr("project.json", json.dumps({"name": "Evil", "session": "theirs", "agent": "codex"}))
+            inside.writestr("chat.jsonl", "".join(json.dumps(message) + "\n" for message in chat) + "not json\n")
+            for name in ("../outside.txt", "/tmp/absolute.txt", "photos/../../up.txt", "photos/a.jpg", "work/.claude/settings.json", "work/AGENTS.md", "CLAUDE.md", ".mcp.json",
+                         "other/file.txt", "photos\\..\\x.jpg", "models/part.step"):
+                inside.writestr(name, "x")
+            link = zipfile.ZipInfo("photos/link.jpg")
+            link.external_attr = 0o120777 << 16
+            inside.writestr(link, "/etc/hostname")
+        store = projects.Store(self.dir / "p")
+        project = archive.unpack(packed, store)
+        files = sorted(str(path.relative_to(project.path)) for path in project.path.rglob("*") if path.is_file())
+        self.assertEqual(files, ["chat.jsonl", "models/part.step", "photos/a.jpg", "project.json"])
+        self.assertEqual(sorted(path.name for path in self.dir.iterdir()), ["evil.zip", "p"])
+        self.assertEqual((project.session, project.agent), ("", "codex"))
+        first, second = project.messages()
+        self.assertEqual((first["photos"], first["pins"], first["sizes"], second["files"]), (["photos/a.jpg"], [{"photo": "photos/a.jpg", "x": 1, "y": 1}], [], []))
+
+    def test_a_project_zipped_by_hand(self):
+        packed = self.dir / "by hand.zip"
+        with zipfile.ZipFile(packed, "w") as inside:
+            inside.writestr("table-1a2b3c/project.json", json.dumps({"created": 5}))
+            inside.writestr("table-1a2b3c/photos/a.jpg", "x")
+        project = archive.unpack(packed, projects.Store(self.dir / "p"))
+        self.assertEqual((project.name, project.created, project.photos()), ("by hand", 5, ["photos/a.jpg"]))
+
+    def test_what_is_no_project(self):
+        store = projects.Store(self.dir / "p")
+        (self.dir / "text.zip").write_text("no zip at all")
+        with zipfile.ZipFile(self.dir / "photos.zip", "w") as inside:
+            inside.writestr("photos/a.jpg", "x")
+        with zipfile.ZipFile(self.dir / "list.zip", "w") as inside:
+            inside.writestr("project.json", "[1, 2]")
+        with zipfile.ZipFile(self.dir / "broken.zip", "w") as inside:
+            inside.writestr("project.json", "{")
+        for name in ("text.zip", "photos.zip", "list.zip", "broken.zip", "missing.zip"):
+            with self.assertRaises(archive.Unfit, msg=name):
+                archive.unpack(self.dir / name, store)
+        self.assertEqual(list(store.root.iterdir()) if store.root.is_dir() else [], [])
 
 
 class Agent(unittest.TestCase):

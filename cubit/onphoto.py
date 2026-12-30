@@ -13,11 +13,11 @@ from .beside import Beside
 from .gallery import Canvas, Tool, mode
 from .i18n import _
 from .marks import Mark, Marks, Sheet, covers
-from .measuring import NEEDED, Measuring, Taken
+from .measuring import NEEDED, Held, Measuring, Taken
 from .placing import Spot
 from .projects import Project, Size
 from .room import Rooms, Side
-from .shapes import Line
+from .shapes import Line, Point
 from .takenlist import KINDS, TakenList, line as told
 from .waiting import Waiting
 from .widgets import toast
@@ -33,10 +33,14 @@ OPPOSITE = str.maketrans("+-", "-+")
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None]):
-        """`on_write` goes to the message being written, with the measurements."""
-        super().__init__(mode("cubit-ruler-symbolic", _("Measure"), _("Distances, heights and angles on the photos (M)")))
+    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None], models=None):
+        """`on_write` goes to the message being written, with the measurements. `models` is the tool with
+        the models over the photos, so that one can measure to them: its `touch`, `seen` and `moved`."""
+        super().__init__(mode("cubit-ruler-symbolic", _("Measure"), _("Distances, heights, angles and areas on the photos (M)")))
         self.project, self._on_write, self._unsaved = project, on_write, 0
+        self.models = models
+        if models:
+            models.moved.append(self._follow)
         self.it = Measuring(rooms, self.refresh)
         self.it.read(project.measurements(), project.path)
         self.marks, self.surface, self.waiting = Marks(), Surface(), Waiting()
@@ -47,6 +51,7 @@ class PhotoMeasure(Tool):
         self._pointed: Optional[Taken] = None  # its row is under the pointer
         self._under: Optional[Side] = None  # the side of a cube under the pointer
         self._aside = None  # a label under the pointer, out of the way: where it was, and its mark
+        self._touched: Optional[Spot] = None  # the point of a model that a click would take, in the photo
 
         self.kinds = {}
         kinds = Gtk.Box(css_classes=["linked"])
@@ -96,23 +101,42 @@ class PhotoMeasure(Tool):
         return next(((name, side) for name, cube in self.it.of(photo).cubes.get(photo, {}).items() for side in cube.front
                      if inside([place(corner)[:2] for corner in cube.corners[side]], x, y)), None)
 
+    def _on_model(self, x: float, y: float) -> Optional[Tuple[Held, Spot, float]]:
+        """The point of a model there: where in the photo it is, and how far from the camera."""
+        photo = self.page.photo
+        touched = self.models.touch(x, y) if self.models and self.it.ready(photo) else None
+        where = touched and self.models.seen(*touched, photo)
+        return (Held(*touched), *where) if where and all(0 <= p < 1 for p in where[0]) else None
+
+    def _follow(self) -> None:
+        self.it.follow(lambda held, photo: self.models.seen(*held, photo))
+
     def hover(self, x: float, y: float) -> None:
         photo, canvas = self.page.photo, self.page.canvas
-        under = self._side_at(x, y) if not self.it.ends else None
+        model = self._on_model(x, y)
+        under = self._side_at(x, y) if not self.it.ends and not model else None
         aside = self._aside if self._aside and covers(self._aside[0], x, y) else self.marks.label_at(x, y)
-        if under != self._under or aside != self._aside:
-            self._under, self._aside = under, aside
+        touched = model and model[1]
+        if under != self._under or aside != self._aside or bool(touched) != bool(self._touched):
+            self._under, self._aside, self._touched = under, aside, touched
             self.refresh()
+        elif touched != self._touched:
+            self._touched = touched
+            self.marks.show(Sheet(), self._shown(photo, canvas, False), None)
         if self.it.ready(photo) and canvas.frame():
-            self.it.hover(photo, canvas.spot(x, y), self._reading(canvas, photo))
+            self.it.hover(photo, model[1] if model else canvas.spot(x, y), self._reading(canvas, photo), *(model[::2] if model else ()))
 
     def leave(self) -> None:
-        self._under = self._aside = None
+        self._under = self._aside = self._touched = None
         self.it.hover(self.page.photo, None, 0.)
         self.refresh()
 
     def click(self, x: float, y: float) -> None:
         photo, canvas = self.page.photo, self.page.canvas
+        model = self._on_model(x, y)
+        if model:
+            self.it.click(photo, model[1], self._reading(canvas, photo), model[0], model[2])
+            return
         side = self._side_at(x, y)
         if side and not self.it.ends:
             self.it.choose_surface(photo, (side[0], side[1].translate(OPPOSITE)) if side == self.it.of(photo).surface else side)
@@ -144,6 +168,8 @@ class PhotoMeasure(Tool):
             self.button.set_active(not self.active)
         elif name in ("BackSpace", "Delete") and self.active:
             self.it.back()
+        elif name in ("Return", "KP_Enter") and self.active and self.it.finish():
+            pass  # an outline is closed
         elif name in ("Return", "KP_Enter") and self.active and self.agree.get_visible():
             self.it.agree(self._there)
         else:
@@ -236,7 +262,7 @@ class PhotoMeasure(Tool):
         self.page.touched()
         photo, canvas = self.page.photo, self.page.canvas
         if self._photo != photo:
-            self._photo, self._under, self._aside = photo, None, None
+            self._photo, self._under, self._aside, self._touched = photo, None, None, None
             self.it.went()
         if self.active or any(not taken.hidden for taken in self.it.done):
             self.it.open(self.page.photos)
@@ -275,6 +301,9 @@ class PhotoMeasure(Tool):
         marks = [*self.it.helps(photo, canvas.frame(), helping), *self.it.marks(photo, canvas.frame(), self._highlighted), *self.it.next_ones(photo, canvas.frame())]
         if self._aside and not helping:
             marks = [mark._replace(text="") if mark.owner is self._aside[1].owner else mark for mark in marks]
+        if self._touched and not helping and canvas.frame():
+            x, y, w, h = canvas.frame()
+            marks.append(Mark((Point((x + self._touched[0] * w, y + self._touched[1] * h, 0.)),), (), "", None, True))
         if self.it.on_surface and not helping and not self.it.ends and canvas.frame() and self.it.ready(photo):
             place = self.it.onto(photo, canvas.frame())
             for name, cube in self.it.of(photo).cubes.get(photo, {}).items():
@@ -344,6 +373,9 @@ class PhotoMeasure(Tool):
 
     def _next(self) -> str:
         """What to click now."""
+        if self.it.kind == "area":
+            count = self.it.clicked
+            return _("Click the first corner") if not count else _("Now the next corner") if count < NEEDED["area"] else _("The next corner, or the first one again to close it")
         count = NEEDED[self.it.kind] - self.it.to_come
         if self.it.kind == "height":
             return _("Now what is right above it") if count else _("Click the lower end")
@@ -355,6 +387,10 @@ class PhotoMeasure(Tool):
         it = self.it
         if it.ends and it.can_agree(other):
             return _("In the other photo the mark has to be on the same thing. If it is not, click the right place there.")
+        if self._touched:
+            return _("On a model the place is its corner or edge when one is close, or else the point on its face. It goes with the model.")
+        if it.kind == "area" and it.ends:
+            return _("Click the corners one after another: the area they close in, and the length around it. Enter closes it too.")
         if it.on_surface:
             if photo in it.of(photo).doubtful:
                 return _("The cube is hard to read in this photo, so take the numbers as rough.")

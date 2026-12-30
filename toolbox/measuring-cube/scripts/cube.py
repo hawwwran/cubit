@@ -189,7 +189,7 @@ def cmd_detect(a):
     for p in a.photos:
         s = analyse(p, a.f)
         out.append(dict(photo=p, quality=quality(s), resolution=s['wh'], f_px=round(s['f'], 1), f_source=s['fsrc'], cubes={c: dict(faces=v['faces'], pattern_px=round(v['px'], 1),
-            distance_mm=round(float(np.linalg.norm(v['t']))), error_px=round(v['rms'], 2), down=v['down'], warnings=warn(v, s)) for c, v in s['cubes'].items()}))
+            distance_mm=round(float(np.linalg.norm(v['t']))), eye=(-cv2.Rodrigues(v['r'])[0].T @ np.ravel(v['t'])).round().tolist(), error_px=round(v['rms'], 2), down=v['down'], warnings=warn(v, s)) for c, v in s['cubes'].items()}))
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 def pts(s): return np.array([[float(q) for q in p.split(',')] for p in s.split()])

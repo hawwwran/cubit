@@ -11,7 +11,7 @@ from .i18n import _
 from .measuring import Taken
 from .projects import Size
 
-KINDS = {"distance": _("Distance"), "height": _("Height"), "angle": _("Angle")}
+KINDS = {"distance": _("Distance"), "height": _("Height"), "angle": _("Angle"), "area": _("Area")}
 
 
 def line(size: Size) -> str:
@@ -69,7 +69,7 @@ class TakenList(Gtk.Box):
             row = self._shown[taken]
             row.number.set_label(str(number))
             row.value.set_label(taken.text or "…")
-            row.kind.set_label(KINDS[taken.kind])
+            row.kind.set_label("" if taken.around is not None else KINDS[taken.kind])  # an area says what it is, and is long
             row.pick.set_tooltip_text(self._means(taken))
             row.eye.set_icon_name("view-conceal-symbolic" if taken.hidden else "view-reveal-symbolic")
             row.eye.set_tooltip_text(_("Show it in the photos") if taken.hidden else _("Hide it in the photos"))

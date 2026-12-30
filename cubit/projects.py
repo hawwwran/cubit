@@ -289,6 +289,8 @@ class Store:
     def list(self) -> List[Project]:
         out = []
         for folder in self.root.iterdir() if self.root.is_dir() else ():
+            if folder.name.startswith("."):
+                continue  # one that is still coming in, see archive.py
             project = self.load(folder)
             if project:
                 out.append(project)

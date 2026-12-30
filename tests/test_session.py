@@ -39,7 +39,9 @@ class Conversation(unittest.TestCase):
 
     def test_the_app_reads_what_the_script_writes(self):
         from cubit import detect
-        self.assertEqual(detect.parse('[{"photo": "a.jpg", "cubes": {"K2": {}, "K1": {}}}]'), (["K1", "K2"], None))
+        self.assertEqual(detect.parse('[{"photo": "a.jpg", "cubes": {"K2": {}, "K1": {}}}]'), (["K1", "K2"], None, {}))
+        seen = detect.parse('[{"photo": "a.jpg", "cubes": {"K1": {"eye": [100, -200, 300]}, "K2": {"eye": [1]}}}]')
+        self.assertEqual(seen.eyes, {"K1": (100., -200., 300.)})
         self.assertIsNone(detect.parse('[{"photo": "a.jpg"}]'))
         self.assertIn("cubes={c: dict(faces=", (ROOT / "toolbox/measuring-cube/scripts/cube.py").read_text())
 

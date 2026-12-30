@@ -23,12 +23,14 @@ class Found(NamedTuple):
     """What is known of a photo as it is added."""
     cubes: List[str]
     quality: Optional[Quality]
+    eyes: Dict[str, Tuple[float, ...]]  # where the camera was, from each cube: millimetres along the cube's own axes
 
 
 def parse(output: str) -> Optional[Found]:
     try:
         about = json.loads(output)[0]
-        return Found(sorted(about["cubes"]), Quality.read(about.get("quality")))
+        eyes = {name: tuple(map(float, cube["eye"])) for name, cube in about["cubes"].items() if len(cube.get("eye", ())) == 3}
+        return Found(sorted(about["cubes"]), Quality.read(about.get("quality")), eyes)
     except (ValueError, LookupError, TypeError):
         return None
 

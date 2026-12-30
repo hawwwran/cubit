@@ -220,6 +220,11 @@ class Camera:
         self.yaw, self.pitch, self.zoom = math.radians(-45), math.radians(33), 1.
         self.target = list(self.center)
 
+    @property
+    def pose(self) -> Tuple[float, ...]:
+        """All that tells what is seen where."""
+        return self.yaw, self.pitch, self.zoom, *self.target
+
     def turn(self, yaw: float, pitch: float) -> None:
         self.yaw += yaw
         self.pitch = max(-math.pi / 2, min(math.pi / 2, self.pitch + pitch))
@@ -551,7 +556,7 @@ class Scene:
     def hit(self, x: float, y: float, width: int, height: int, reach: int = 6) -> Optional[Hit]:
         """What is seen at x, y or, when nothing is, at the nearest pixel within reach."""
         gl = self.gl
-        now = (width, height, self.camera.yaw, self.camera.pitch, self.camera.zoom, *self.camera.target)
+        now = (width, height, self.camera.pose)
         if self._numbered_for[:2] != now[:2]:
             self._drop(self._numbered)
             self._numbered = ()

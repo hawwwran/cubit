@@ -85,6 +85,15 @@
   </screenshots>
 
   <releases>
+    <release version="0.3.0" date="2026-12-30T10:14:50Z">
+      <description>
+        <ul>
+          <li>Measure 3MF models in the 3D viewer: with Measure (M) on, point at an edge, a flat face or a round part to see its length, area, diameter or radius, and click two of them for the distance or angle between them.</li>
+          <li>Cut a model open in the 3D viewer to see inside: with Cut (C) on, cut across the X, Y or Z axis, along a flat face or across a round part, move the cut by dragging or by typing its position in millimetres, and switch to the other half.</li>
+          <li>Edges and round shapes that a cut reveals inside the model can be measured too.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-30T09:06:55Z">
       <description>
         <ul>

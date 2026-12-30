@@ -71,8 +71,11 @@ It asks about the work, but never for permission, so its limits are set in advan
 
 - Its shell commands run in the agent's own sandbox: they can write only to the project's
   folder and have no network. Claude Code's can also write to its own temporary folder,
-  `/tmp/claude-<user id>`. Claude Code does not start without a working sandbox; for Codex,
-  *Setup* tries the sandbox out.
+  `/tmp/claude-<user id>`. For Codex, *Setup* tries the sandbox out.
+- Some systems, Ubuntu and Zorin among them, do not let Claude Code's sandbox start. Cubit then uses
+  its own (`toolbox/confine.py`), made with Landlock and seccomp, which need no permission and no
+  change of the system. It has the same limits, with one exception: before Linux 6.12 a command can
+  send signals to your other programs. Without either sandbox Claude Code does not start.
 - Its file tools change files only in the project's folder.
 - Your own settings, hooks, skills and MCP servers are left out.
 

@@ -4,7 +4,11 @@ What it may do was decided by the user: work without asking for permission, but 
 the project's folder. So its shell commands run in Claude Code's own sandbox (bubblewrap),
 which lets them write to the project folder only and gives them no network; its file
 tools edit files there and nowhere else; anything beyond that is refused, not asked
-about. If the sandbox cannot start, Claude Code does not start either.
+about.
+
+On some computers the system does not let that sandbox start. toolbox/run-claude.sh finds out at
+every start and then has each command go through toolbox/confine.py, which holds it to the
+same limits. If neither works, Claude Code does not start.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from .agent import activity, describe, instructions
 NAME = "Claude Code"
 MODELS = (("", "Default"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"))
 
-SETTINGS = {
+OWN_SANDBOX = {
     "sandbox": {
         "enabled": True,
         "autoAllowBashIfSandboxed": True,
@@ -29,6 +33,8 @@ SETTINGS = {
     },
 }
 
+CONFINED = {"sandbox": {"enabled": False}}  # only for run-claude.sh, together with confine.py
+
 TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
 
 
@@ -37,11 +43,11 @@ def argv(claude: str, toolbox: Path, python: Path, model: str = "", session: str
 
     No settings sources and no MCP servers: the user's own rules could allow more than
     this app promises, and their hooks and servers run outside the sandbox."""
-    out = ["sh", str(toolbox / "run-agent.sh"), claude,
+    out = ["sh", str(toolbox / "run-claude.sh"), str(python), json.dumps(OWN_SANDBOX), json.dumps(CONFINED), claude,
            "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-           "--setting-sources", "", "--strict-mcp-config", "--settings", json.dumps(SETTINGS),
+           "--setting-sources", "", "--strict-mcp-config",
            "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-           "--tools", TOOLS, "--allowedTools", "Read,Glob,Grep",
+           "--tools", TOOLS,
            "--append-system-prompt", instructions(toolbox, python, "Read")]
     if model:
         out += ["--model", model]

@@ -115,12 +115,12 @@ class Agent(unittest.TestCase):
     def test_command_line_keeps_the_promise(self):
         argv = claude.argv("/bin/claude", Path("/t"), Path("/v/python"), "opus", "s1")
         given = dict(zip(argv, argv[1:]))
-        sandbox = json.loads(given["--settings"])["sandbox"]
+        sandbox = json.loads(argv[3])["sandbox"]
         self.assertTrue(sandbox["enabled"] and sandbox["failIfUnavailable"] and sandbox["network"]["strictAllowlist"])
         self.assertFalse(sandbox["allowUnsandboxedCommands"])
         self.assertEqual(sandbox["network"]["allowedDomains"], [])
         self.assertEqual((given["--setting-sources"], given["--permission-mode"], given["--permission-prompts"]), ("", "acceptEdits", "none"))
-        self.assertNotIn("Bash", given["--allowedTools"])  # an allow rule would let a command leave the sandbox
+        self.assertFalse({"--allowedTools", "--settings", "--dangerously-skip-permissions"} & set(argv))  # run-claude.sh adds the first two
         self.assertNotIn("Web", given["--tools"])
         self.assertEqual((given["--model"], given["--resume"]), ("opus", "s1"))
         self.assertIn("--strict-mcp-config", argv)
@@ -450,7 +450,7 @@ class Toolbox(Scratch):
         self.assertEqual([l for l in lines if l and not re.fullmatch(r"#.*|[a-z0-9-]+==[0-9.]+", l)], [])
 
     def test_shipped_toolbox_is_complete(self):
-        for name in ("setup.sh", "skill.sh", "run-agent.sh", "with-solidcraft.sh", "render.py", "warm-up.py", "requirements.txt", "measuring-cube/SKILL.md",
+        for name in ("setup.sh", "skill.sh", "run-agent.sh", "run-claude.sh", "sandbox.sh", "confine.py", "confined-shell.sh", "with-solidcraft.sh", "render.py", "warm-up.py", "requirements.txt", "measuring-cube/SKILL.md",
                      "measuring-cube/references/geometry.md", "measuring-cube/scripts/cube.py"):
             self.assertTrue((ROOT / "toolbox" / name).is_file(), name)
         self.assertFalse((ROOT / "toolbox/measuring-cube/scripts/sizes.json").exists())

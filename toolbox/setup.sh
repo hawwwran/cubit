@@ -75,17 +75,15 @@ check() {
         else
             echo "::fail sandbox blocked"
         fi
-    elif ! command -v bwrap >/dev/null 2>&1 || ! command -v socat >/dev/null 2>&1; then
-        echo "::fail sandbox missing"
-    elif bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true >/dev/null 2>&1; then
-        # Claude Code makes a second sandbox inside the first, which some AppArmor profiles forbid
-        if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-user --unshare-pid --unshare-net unshare -Ur true >/dev/null 2>&1; then
-            echo "::ok sandbox"
-        else
-            echo "::fail sandbox nested"
-        fi
     else
-        echo "::fail sandbox blocked"
+        python=$venv/bin/python
+        [ -x "$python" ] || python=$(command -v python3)
+        found=$(sh "$here/sandbox.sh" "$python" "$data")
+        case $found in
+            own) echo "::ok sandbox" ;;
+            confined) echo "::ok sandbox confined" ;;
+            *) echo "::fail sandbox $found" ;;
+        esac
     fi
 
     if [ -x "$venv/bin/python" ] && cmp -s "$here/requirements.txt" "$stamp"; then

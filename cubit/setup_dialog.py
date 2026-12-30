@@ -112,7 +112,8 @@ class SetupDialog(Adw.Dialog):
             ok = status.checks.get(key, False)
             waits = key == "login" and not status.checks.get("agent")
             state.set_visible_child_name("ok" if ok else "fail")
-            row.set_subtitle(_(subtitle))
+            confined = key == "sandbox" and status.details.get(key) == "confined"
+            row.set_subtitle(_("Cubit's own, because this system does not allow the agent's") if confined else _(subtitle))
             button.set_visible(not ok and not waits)
             button.set_label(_("Install") if key == "python" else _("How to fix"))
             button.set_css_classes(["suggested-action"] if key == "python" else [])

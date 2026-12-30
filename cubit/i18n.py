@@ -123,6 +123,7 @@ CS = {
         "Cubit pracuje s aplikací Claude Code nebo Codex na tomhle počítači, vybereš si v Nastavení. Potřebuje k tomu:",
     "Agent": "Agent", "Does the work": "Dělá samotnou práci", "Signed in": "Přihlášení", "With your own account": "Tvým vlastním účtem",
     "Protective sandbox": "Ochranný sandbox", "Keeps the agent inside the project's folder": "Nepustí agenta mimo složku projektu",
+    "Cubit's own, because this system does not allow the agent's": "Vlastní sandbox Cubitu, protože ten od agenta systém nepovolí",
     "Measuring tools": "Měřicí nástroje", "Reads the cubes, builds models and plans": "Čtou kostky, staví modely a kreslí plány",
     "Run this in a terminal": "Spusť tohle v terminálu", "Copy": "Kopírovat", "Check again": "Zkontrolovat znovu", "Install": "Nainstalovat", "How to fix": "Jak na to",
     "Creating the Python environment": "Vytvářím prostředí Pythonu", "Downloading the measuring tools": "Stahuji měřicí nástroje",

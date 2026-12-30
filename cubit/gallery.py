@@ -83,6 +83,14 @@ class Canvas(Gtk.Widget):
                 for all_, size, at in ((width, w, self._middle[0]), (height, h, self._middle[1])))
         return x, y, w, h
 
+    def show_around(self, x: float, y: float, share: float) -> None:
+        """A place of the picture (0 to 1) in the middle, with this share of its longer side around it."""
+        frame = self.frame()
+        if frame:
+            self.zoom = max(1., min(self.MOST, self.zoom * min(self.get_width(), self.get_height()) / (max(frame[2:]) * share)))
+            self._middle = x, y
+            self._changed()
+
     def closer(self, times: float, at: Optional[Tuple[float, float]] = None) -> None:
         """What is seen at the place `at` stays there."""
         before = self.frame()
@@ -225,7 +233,9 @@ class GalleryPage(Adw.NavigationPage, Hand):
             self.stage.add_overlay(button)
             self.ways.append(button)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        content.append(self.stage)
+        self.desk = Gtk.Box(homogeneous=True, spacing=2, css_classes=["gallery"])
+        self.desk.append(self.stage)
+        content.append(self.desk)
         content.append(self._panel())
         content.append(self._strip())
         view = Adw.ToolbarView(content=content)
@@ -323,6 +333,12 @@ class GalleryPage(Adw.NavigationPage, Hand):
     # --- the tools
     def add_layer(self, layer: Gtk.Widget, lowest: bool = False) -> None:
         self.layers.set_child(layer) if lowest else self.layers.add_overlay(layer)
+
+    def beside(self, widget: Gtk.Widget) -> None:
+        """Room for one more picture beside this one, or below it in a narrow window, while the widget is visible."""
+        self.desk.append(widget)
+        self.canvas.connect("moved", lambda *_a: self.desk.set_orientation(
+            Gtk.Orientation.HORIZONTAL if self.desk.get_width() > self.desk.get_height() else Gtk.Orientation.VERTICAL))
 
     @property
     def _pointing(self) -> Optional[Tool]:

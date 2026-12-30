@@ -454,7 +454,7 @@ class Toolbox(Scratch):
 
     def test_shipped_toolbox_is_complete(self):
         for name in ("setup.sh", "skill.sh", "run-agent.sh", "run-claude.sh", "sandbox.sh", "confine.py", "confined-shell.sh", "with-solidcraft.sh", "render.py", "warm-up.py", "requirements.txt", "measuring-cube/SKILL.md",
-                     "measuring-cube/references/geometry.md", "measuring-cube/scripts/cube.py"):
+                     "measuring-cube/references/geometry.md", "measuring-cube/scripts/cube.py", "measuring-cube/scripts/scene.py"):
             self.assertTrue((ROOT / "toolbox" / name).is_file(), name)
         self.assertFalse((ROOT / "toolbox/measuring-cube/scripts/sizes.json").exists())
 

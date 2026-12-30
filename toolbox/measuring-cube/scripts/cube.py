@@ -248,6 +248,18 @@ def align(down):
     """rotation of the cube that points its face `down` to -Z of the world"""
     n = -FACES[down][0]; x = FACES[down][1]; return np.stack([x, np.cross(n, x), n])
 
+def chain(S, ref, down):
+    """poses of the cubes (W) and of the cameras (Cm) through the cubes the photos share, the best link first; `ref` stands on Z = 0 with its face `down`"""
+    W = {ref: T(align(down), [0, 0, edge(ref)/2])}; Cm = {}
+    q = lambda s, c: (len(s['cubes'][c]['faces']) > 1, s['cubes'][c]['px'])
+    while True:
+        cand = [(q(s, c), 'f', p, c) for p, s in S.items() if p not in Cm for c in s['cubes'] if c in W] + \
+               [(q(S[p], c), 'c', p, c) for p in Cm for c in S[p]['cubes'] if c not in W]
+        if not cand: return W, Cm
+        _, k, p, c = max(cand, key=lambda x: x[0]); v = S[p]['cubes'][c]; A = T(cv2.Rodrigues(v['r'])[0], v['t'])
+        if k == 'f': Cm[p] = A @ np.linalg.inv(W[c])
+        else: W[c] = np.linalg.inv(Cm[p]) @ A
+
 def cmd_solve(a):
     pj = json.load(open(a.project)); base = os.path.dirname(os.path.abspath(a.project)); free = set(pj.get('cubes_off_floor', [])); downs = pj.get('down', {})
     S = {}
@@ -261,15 +273,7 @@ def cmd_solve(a):
     floor = [c for c in names if c not in free]
     if not floor: die('at least one cube must stand on the floor')
     ref = max(floor, key=lambda c: sum(c in s['cubes'] for s in S.values()))
-    W = {ref: T(align(downs[ref]), [0, 0, edge(ref)/2])}; Cm = {}
-    q = lambda s, c: (len(s['cubes'][c]['faces']) > 1, s['cubes'][c]['px'])
-    while True:     # chain the poses through shared cubes, the best link first
-        cand = [(q(s, c), 'f', p, c) for p, s in S.items() if p not in Cm for c in s['cubes'] if c in W] + \
-               [(q(S[p], c), 'c', p, c) for p in Cm for c in S[p]['cubes'] if c not in W]
-        if not cand: break
-        _, k, p, c = max(cand, key=lambda x: x[0]); v = S[p]['cubes'][c]; A = T(cv2.Rodrigues(v['r'])[0], v['t'])
-        if k == 'f': Cm[p] = A @ np.linalg.inv(W[c])
-        else: W[c] = np.linalg.inv(Cm[p]) @ A
+    W, Cm = chain(S, ref, downs[ref])
     lost = [p for p in S if p not in Cm]
     if lost: notes.append(f'UNCONNECTED PHOTOS left out (they share no cube with the others): {lost}')
     P = list(Cm); names = [c for c in names if c in W]; groups = sorted({S[p]['group'] for p in P}, key=str); gi = {g: i for i, g in enumerate(groups)}

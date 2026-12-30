@@ -21,10 +21,11 @@ log = logging.getLogger("cubit")
 
 
 def run_lines(argv: List[str], on_line: Callable[[str], None], on_end: Callable[[bool, str], None],
-              stdin: Optional[str] = None) -> Optional[Gio.Subprocess]:
-    """Runs a command, giving its output line by line. on_end(ok, stderr) comes once, last."""
+              stdin: Optional[str] = None, talk: bool = False) -> Optional[Gio.Subprocess]:
+    """Runs a command, giving its output line by line. on_end(ok, stderr) comes once, last.
+    With `talk` its input stays open, for the caller to write to and close."""
     flags = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
-    if stdin is not None:
+    if stdin is not None or talk:
         flags |= Gio.SubprocessFlags.STDIN_PIPE
     try:
         process = Gio.Subprocess.new(argv, flags)

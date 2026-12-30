@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Distances between any places that two or more photos of a scene show.
+  scene.py PHOTO... [--keep FILE]
+Works out where the photos were taken from (FILE keeps it for the next time) and prints a line about them:
+  {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cube stood elsewhere}, by their order in the command
+Then every line of the input is answered with a line, in pixels of the photos after their EXIF rotation and in mm:
+  {"find": [photo, x, y]}   -> {"sure": bool, "seen": [{"photo", "line": where it must be there, "spot": where it was found or null}]}
+  {"ends": [[[photo, x, y, sigma], ...], ...]}, each end as it is seen in two or more photos
+                            -> {"spots": by end, for each photo or null, "off": px by end, "size", "give": 2 sigma}
+The cube gives the first guess and the scale. What the photos share besides the cube then sets the
+cameras more exactly: a cube is small, so the cameras it gives are a few degrees off far away from it."""
+import argparse, hashlib, itertools, json, os, sys
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np, cv2
+import cube as C
+
+VERSION = 1
+SWAY = 40.              # pixels the middle of a photo moves about: the phone shifts its lens to steady the picture
+SPREAD = 1.5            # the cameras are off by more than their fit says: sizes known beforehand asked for this much
+SAMPLES = 24            # sets of cameras that would fit the photos about as well
+NEAR, FAR = 150., 12000.  # mm from the camera, where a place is looked for
+skew = lambda v: np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0.]])
+turn = lambda w: cv2.Rodrigues(np.asarray(w, float))[0]
+
+
+class Cameras:
+    """x = R.X + t, pixel = f.m.(1 + k.|m|^2) + the middle of the photo; f and k are shared by photos of one lens"""
+    def __init__(self, R, t, f, k, lens, mids, wh):
+        self.wh = np.array(wh); self.R, self.t, self.f, self.k, self.lens, self.mids = np.array(R, float), np.array(t, float), np.array(f, float), np.array(k, float), np.array(lens), np.array(mids, float)
+
+    def pixel(self, i, X):
+        """pixels and depths; i is one photo or one for each point"""
+        q = np.einsum('...ij,...j->...i', self.R[i], X) + self.t[i]; g = self.lens[i]; z = q[..., 2]
+        m = q[..., :2]/np.where(z > 1, z, np.nan)[..., None]; r = (m**2).sum(-1, keepdims=True)
+        bend = self.k[g][..., None]*r; m = np.where(1 + 3*bend > 0, m, np.nan)      # further out the formula folds back into the picture
+        return m*(1 + bend)*self.f[g][..., None] + self.mids[i], z
+
+    def flat(self, i, x):
+        """pixels as (X/Z, Y/Z), without the bend of the lens"""
+        g = self.lens[i]; b = m = (np.asarray(x, float)-self.mids[i])/self.f[g][..., None]
+        for _ in range(5): m = b/(1 + self.k[g][..., None]*(m**2).sum(-1, keepdims=True))
+        return m
+
+    def eye(self, i): return -self.R[i].T @ self.t[i]
+    def rays(self, i, x): m = self.flat(i, x); return np.concatenate([m, np.ones(m.shape[:-1] + (1,))], -1) @ self.R[i]
+
+    def lines(self, i, x, j):
+        """for places in photo i the lines a.x + b.y + c = 0 in photo j, |a, b| = 1, in flat pixels of j"""
+        R = self.R[j] @ self.R[i].T; E = skew(self.t[j] - R @ self.t[i]) @ R; m = self.flat(i, x); f = self.f[self.lens[j]]
+        l = np.c_[m, np.ones(len(m))] @ E.T; l = l*[1/f, 1/f, 1]; return l/np.linalg.norm(l[:, :2], axis=1, keepdims=True)
+
+    def flat_pixels(self, i, x): return self.flat(i, x)*self.f[self.lens[i]]
+
+    def points(self, i, x, j, y):
+        """the places seen at x in photo i and at y in photo j"""
+        a, b, D, E = self.eye(i), self.eye(j), self.rays(i, x), self.rays(j, y); aa, bb, ab = (D*D).sum(1), (E*E).sum(1), (D*E).sum(1); w = b-a
+        den = np.maximum(aa*bb-ab**2, 1e-9*aa*bb); u = ((D @ w)*bb-(E @ w)*ab)/den; v = ((D @ w)*ab-(E @ w)*aa)/den
+        return (a + u[:, None]*D + b + v[:, None]*E)/2
+
+
+# --- what the photos share
+def features(img):
+    """SIFT at half the size: the rest of a photo from a phone is noise"""
+    s = min(1., 2100/max(img.shape[:2])); g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY); g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else g
+    g = cv2.createCLAHE(2, (16, 12)).apply(g); k, d = cv2.SIFT_create(9000, contrastThreshold=.012).detectAndCompute(g, None)
+    if d is None: return np.zeros((0, 2)), np.zeros((0, 128), np.float32)
+    d = np.sqrt(d/(d.sum(1, keepdims=True)+1e-9)).astype(np.float32); return (np.array([q.pt for q in k])+.5)/s-.5, d
+
+
+def alike(cam, F, i, j, band):
+    """pairs of features that look alike near their lines: (of i, of j, how much), the most alike first"""
+    (x, a), (y, b) = F[i], F[j]; L = cam.lines(i, x, j).astype(np.float32); fy = cam.flat_pixels(j, y).astype(np.float32); out = []
+    for s in range(0, len(x), 1024):
+        sim = a[s:s+1024] @ b.T; off = L[s:s+1024, :2] @ fy.T; off += L[s:s+1024, 2:]; r, c = np.nonzero((sim > .7) & (np.abs(off) < band)); out.append(((r+s).astype(np.int32), c.astype(np.int32), sim[r, c]))
+    r, c, v = (np.concatenate(q) for q in zip(*out)) if out else (np.zeros(0, int),)*3; o = np.argsort(-v); return r[o], c[o], v[o]
+
+def moved(cam, F, i, j):
+    """whether what the two photos share clearly says that the cube stood elsewhere in one of them"""
+    (x, a), (y, b) = F[i], F[j]
+    if len(x) < 30 or len(y) < 30: return False
+    to = np.zeros(len(x), int); one = np.zeros(len(x)); two = np.zeros(len(x)); back = np.zeros(len(y), int); top = np.zeros(len(y), np.float32)
+    for s in range(0, len(x), 1024):
+        sim = a[s:s+1024] @ b.T; k = sim.argmax(1); r = np.arange(len(k)); q = sim.argmax(0); m = sim[q, np.arange(len(y))]; better = m > top; back[better], top[better] = q[better]+s, m[better]
+        to[s:s+1024], one[s:s+1024] = k, sim[r, k]; sim[r, k] = 0; two[s:s+1024] = sim.max(1)
+    ok = np.flatnonzero((np.arccos(np.clip(one, 0, 1)) < .72*np.arccos(np.clip(two, 0, 1))) & (back[to] == np.arange(len(x))))
+    if len(ok) < 30: return False
+    _, fit = cv2.findFundamentalMat(x[ok], y[to[ok]], cv2.USAC_MAGSAC, 4., .999, 5000)
+    if fit is None or fit.sum() < 30: return False
+    ok = ok[fit.ravel() > 0]; _, flat = cv2.findHomography(x[ok], y[to[ok]], cv2.USAC_MAGSAC, 8.)
+    if flat is not None and len(ok)-flat.sum() < 20: return False       # one flat print, which a box may have on two of its sides
+    off = np.abs((cam.lines(i, x[ok], j)*np.c_[cam.flat_pixels(j, y[to[ok]]), np.ones(len(ok))]).sum(1)); return bool(np.median(off) > 60)
+
+def best(own, other, v, n):
+    """for every feature its best partner and how clearly it is the best; the pairs come sorted"""
+    o = np.argsort(own, kind='stable'); own, other, v = own[o], other[o], np.arccos(np.clip(v[o], 0, 1)); first = np.flatnonzero(np.r_[True, own[1:] != own[:-1]]) if len(own) else np.zeros(0, int)
+    two = np.full(len(first), np.arccos(.7)); more = first+1 < np.r_[first[1:], len(own)]; two[more] = v[first[more]+1]
+    to, clear = np.full(n, -1), np.full(n, 9.); to[own[first]] = other[first]; clear[own[first]] = v[first]/np.maximum(two, 1e-6); return to, clear
+
+def matches(cam, F, i, j, tol, near):
+    """pairs of features. Near a line there is always something that looks alike, so the same search is done
+    along wrong lines too: as clear as a match must be, wrong lines give only one for ten of the right ones."""
+    r, c, v = near; off = (cam.lines(i, F[i][0], j)[r]*np.c_[cam.flat_pixels(j, F[j][0])[c], np.ones(len(c))]).sum(1)
+    def both(shift):
+        k = np.abs(off+shift) < tol; ab, qa = best(r[k], c[k], v[k], len(F[i][0])); ba, qb = best(c[k], r[k], v[k], len(F[j][0])); a = np.flatnonzero(ab >= 0); a = a[ba[ab[a]] == a]; return a, ab[a], np.maximum(qa[a], qb[ab[a]])
+    a, b, q = both(0.); wrong = np.sort(np.concatenate([both(s)[2] for s in (6*tol, -6*tol)])); o = np.argsort(q); q = q[o]
+    chance = np.searchsorted(wrong, q, 'right')/2; fine = np.where((chance <= .1*np.arange(1, len(q)+1)) & (q < .92))[0]
+    n = fine[-1]+1 if len(fine) else 0; return a[o[:n]], b[o[:n]]
+
+def tracks(pairs, F, cam, tol):
+    """features joined over the photos, each at most once in a photo -> [(photos, spots, first guess)]"""
+    up = {}
+    def root(a):
+        while up.setdefault(a, a) != a: up[a] = up[up[a]]; a = up[a]
+        return a
+    for (i, j), (a, b) in pairs.items():
+        for x, y in zip(a, b): up[root((i, int(x)))] = root((j, int(y)))
+    groups = {}
+    for a in list(up): groups.setdefault(root(a), []).append(a)
+    out = []
+    for g in groups.values():
+        ph = np.array([i for i, _ in g]); x = np.array([F[i][0][k] for i, k in g])
+        if len(set(ph)) < len(ph): continue
+        A = []; m = np.array([cam.flat(i, q) for i, q in zip(ph, x)])
+        for i, q in zip(ph, m): P = np.c_[cam.R[i], cam.t[i]]; A += [q[0]*P[2]-P[0], q[1]*P[2]-P[1]]
+        X = np.linalg.svd(np.array(A)*[1, 1, 1, 1000])[2][-1]*[1, 1, 1, 1000]
+        if abs(X[3]) < 1e-9: continue
+        X = X[:3]/X[3]; p, z = cam.pixel(ph, X[None].repeat(len(ph), 0))
+        if (z > 50).all() and np.linalg.norm(p-x, axis=1).max() < 1.5*tol: out.append((ph, x, X))
+    return out
+
+
+# --- all the cameras together
+def edge_normals(px):
+    """for each corner of the patterns the normals of its two edges. The pattern lies a little deeper than the white
+    around it, so from aside an edge moves by a pixel or two, and a sharp corner by many: only its distance from the edges counts."""
+    q = px.reshape(-1, 4, 2); e = np.stack([q-np.roll(q, 1, 1), np.roll(q, -1, 1)-q], 2); e /= np.linalg.norm(e, axis=3, keepdims=True); return np.stack([-e[..., 1], e[..., 0]], -1).reshape(-1, 2, 2)
+
+def adjust(cam, tr, seen, cubes, fsig, rounds=25):
+    """least squares over cameras, lenses, points and cubes. `seen`: (photo, cube, places on the cube, pixels, sigma).
+    `cubes`: name -> (R, t); the first one stays where it is. Returns the points and the covariance of the rest."""
+    n, g = len(cam.R), len(cam.f); names = list(cubes)[1:]; size = 8*n + 2*g + 6*len(names); f0, mid0 = cam.f.copy(), cam.mids.copy()
+    ci = np.concatenate([t[0] for t in tr]) if tr else np.zeros(0, int); pi = np.repeat(np.arange(len(tr)), [len(t[0]) for t in tr]); ob = np.concatenate([t[1] for t in tr]) if tr else np.zeros((0, 2)); X = np.array([t[2] for t in tr]).reshape(-1, 3)
+    across = {(i, name): edge_normals(px) for i, name, _, px, _ in seen}
+    def camera_part(c, i, P):
+        """derivatives of the pixel by (turn, shift, middle), (ln f, k) and by the place"""
+        RX = np.einsum('nij,nj->ni', c.R[i], P); q = RX + c.t[i]; z = q[:, 2]; m = q[:, :2]/z[:, None]; r = (m**2).sum(1); l = c.lens[i]; f, k = c.f[l], c.k[l]
+        dm = np.zeros((len(i), 2, 3)); dm[:, 0, 0] = dm[:, 1, 1] = 1/z; dm[:, :, 2] = -m/z[:, None]
+        du = (1+k*r)[:, None, None]*np.eye(2) + 2*k[:, None, None]*m[:, :, None]*m[:, None, :]; J = f[:, None, None]*du @ dm
+        S = np.zeros((len(i), 3, 3)); S[:, 0, 1], S[:, 0, 2], S[:, 1, 0], S[:, 1, 2], S[:, 2, 0], S[:, 2, 1] = RX[:, 2], -RX[:, 1], -RX[:, 2], RX[:, 0], RX[:, 1], -RX[:, 0]
+        return np.concatenate([J @ S, J, np.broadcast_to(np.eye(2), (len(i), 2, 2))], 2), np.stack([f[:, None]*m*(1+k*r)[:, None], f[:, None]*m*r[:, None]], 2), J @ c.R[i]
+    def build(c, X, Q):
+        H = np.zeros((size, size)); b = np.zeros(size); cost = 0.; W = V = bp = None
+        if len(tr):
+            p, z = c.pixel(ci, X[pi]); e = np.nan_to_num(p-ob, nan=1e3); s = (e**2).sum(1)/2.25; w = 1/(1+s/4)/2.25; cost += 4*np.log1p(s/4).sum()   # Cauchy: what is far off hardly counts
+            Jc, Jl, Jp = camera_part(c, ci, X[pi]); lens = 8*n + 2*c.lens[ci]; idx = np.concatenate([8*ci[:, None]+np.arange(8), lens[:, None]+np.arange(2)], 1); J = np.concatenate([Jc, Jl], 2)
+            JW = J*w[:, None, None]; h = np.einsum('nai,naj->nij', JW, J); np.add.at(H, (idx[:, :, None], idx[:, None, :]), h); np.add.at(b, idx, np.einsum('nai,na->ni', JW, e))
+            V = np.zeros((len(X), 3, 3)); np.add.at(V, pi, np.einsum('nai,naj->nij', Jp*w[:, None, None], Jp)); bp = np.zeros((len(X), 3)); np.add.at(bp, pi, np.einsum('nai,na->ni', Jp*w[:, None, None], e)); W = (idx, np.einsum('nai,naj->nij', JW, Jp))
+        for i, name, O, px, sig in seen:
+            R, t = Q[name]; P = O @ R.T + t; ii = np.full(len(P), i); p, _ = c.pixel(ii, P); e = np.einsum('nab,nb->na', across[i, name], np.nan_to_num(p-px, nan=1e3))/sig; Jc, Jl, Jp = camera_part(c, ii, P); idx = [*range(8*i, 8*i+8), 8*n+2*c.lens[i], 8*n+2*c.lens[i]+1]; J = np.concatenate([Jc, Jl], 2)
+            if name in names:
+                q = 8*n+2*g+6*names.index(name); idx += range(q, q+6); S = np.array([-skew(v) for v in P-t]); J = np.concatenate([J, Jp @ S, Jp], 2)
+            J = np.einsum('nab,nbk->nak', across[i, name], J).reshape(-1, len(idx))/sig; H[np.ix_(idx, idx)] += J.T @ J; b[idx] += J.T @ e.ravel(); cost += (e**2).sum()
+        for l in range(g):
+            for a, v, s in ((0, np.log(c.f[l]/f0[l]), fsig[l]), (1, c.k[l], .015)): H[8*n+2*l+a, 8*n+2*l+a] += 1/s**2; b[8*n+2*l+a] += v/s**2; cost += (v/s)**2
+        for i in range(n):
+            for a in (0, 1): v = c.mids[i, a]-mid0[i, a]; H[8*i+6+a, 8*i+6+a] += 1/SWAY**2; b[8*i+6+a] += v/SWAY**2; cost += (v/SWAY)**2
+        return H, b, W, V, bp, cost
+    def reduce(H, b, W, V, bp, lam):
+        H = H + np.diag(lam*np.diag(H)+1e-12)
+        if W is None: return H, b, None
+        Vi = np.linalg.inv(V + lam*np.einsum('nij,ij->nij', V, np.eye(3)) + 1e-9*np.eye(3)); idx, w = W; Y = np.einsum('nij,njk->nik', w, Vi[pi]); b = b.copy(); np.subtract.at(b, idx, np.einsum('nij,nj->ni', Y, bp[pi]))
+        full = np.zeros((len(X), size, 3)); np.add.at(full, (pi[:, None], idx), w); half = np.einsum('nij,njk->nik', full, np.linalg.cholesky(Vi)); half = half.transpose(1, 0, 2).reshape(size, -1); return H - half @ half.T, b, (full, Vi)
+    def moved(c, X, Q, d, dX):
+        R = [turn(d[8*i:8*i+3]) @ c.R[i] for i in range(n)]; t = [c.t[i]+d[8*i+3:8*i+6] for i in range(n)]; mids = c.mids+[d[8*i+6:8*i+8] for i in range(n)]; l = d[8*n:8*n+2*g].reshape(-1, 2); out = {}
+        for k, (R0, t0) in Q.items(): q = 8*n+2*g+6*names.index(k) if k in names else None; out[k] = (R0, t0) if q is None else (turn(d[q:q+3]) @ R0, t0+d[q+3:q+6])
+        return Cameras(R, t, c.f*np.exp(l[:, 0]), c.k+l[:, 1], c.lens, mids, c.wh), X+dX, out
+    lam = 1e-3; Q = dict(cubes); parts = build(cam, X, Q)
+    for _ in range(rounds):
+        S, b, back = reduce(*parts[:5], lam); d = -np.linalg.solve(S, b); dX = np.zeros_like(X)
+        if back: dX = -np.einsum('nij,nj->ni', back[1], parts[4] + np.einsum('nij,i->nj', back[0], d))
+        c2, X2, Q2 = moved(cam, X, Q, d, dX); new = build(c2, X2, Q2)
+        if new[5] < parts[5]:
+            done = parts[5]-new[5] < 1e-4*parts[5]; cam, X, Q, parts, lam = c2, X2, Q2, new, max(lam/5, 1e-9)
+            if done: break
+        else:
+            lam *= 8
+            if lam > 1e6: break
+    S, _, _ = reduce(*parts[:5], 0.); cov = np.linalg.pinv(S, hermitian=True)
+    rng = np.random.default_rng(0); L = np.linalg.cholesky(cov + 1e-12*np.trace(cov)/size*np.eye(size)); others = [moved(cam, X, Q, SPREAD*(L @ rng.normal(size=size)), 0*X)[0] for _ in range(SAMPLES)]
+    return cam, X, Q, others
+
+
+def examined(path):
+    """a photo that cannot be opened is one without a cube; it must not end the work on the others"""
+    try: return C.analyse(path)
+    except (OSError, SystemExit) as e: print(f'{path}: {e}', file=sys.stderr); return dict(cubes={})
+
+def solve(paths, say=lambda *_a: None):
+    """-> (the usable photos, those where the cube had been moved, cameras, others that would do as well, places) or None"""
+    with ThreadPoolExecutor(4) as ex: S = dict(enumerate(ex.map(examined, paths)))
+    S = {i: s for i, s in S.items() if s['cubes']}
+    if not S: return None
+    downs = {}
+    for s in S.values():
+        for c, v in s['cubes'].items(): downs.setdefault(c, []).append(v['down'])
+    ref = max(downs, key=lambda c: (len(downs[c]), max(s['cubes'][c]['px'] for s in S.values() if c in s['cubes']))); down = max(set(downs[ref]), key=downs[ref].count)
+    W, Cm = C.chain(S, ref, down); at = sorted(Cm); cam, fsig = first_cameras(S, Cm, at); F = [np.zeros((0, 2))]*len(at); out = set()
+    if len(at) > 1:
+        with ThreadPoolExecutor(2) as ex: F = list(          # more at once would take gigabytes
+            ex.map(lambda i: features(C.load(paths[i])[0]), at))
+        pairs = neighbours(cam, np.mean([A[:3, 3] for A in W.values()], axis=0))
+        with ThreadPoolExecutor(4) as ex: wrong = [p for p, bad in zip(pairs, ex.map(lambda p: moved(cam, F, *p), pairs)) if bad]
+        while wrong:
+            n = [i for p in wrong for i in p]; worst = max(set(n), key=lambda i: (n.count(i), i)); out.add(worst); wrong = [p for p in wrong if worst not in p]
+        say('features', [len(f[0]) for f in F], 'moved', out)
+    if out:
+        F = [f for n, f in enumerate(F) if n not in out]; out = {at[n] for n in out}; S = {i: s for i, s in S.items() if i not in out}; W, Cm = C.chain(S, ref, down); again = sorted(Cm); F = [f for i, f in zip([i for i in at if i not in out], F) if i in Cm]; at = again; cam, fsig = first_cameras(S, Cm, at)
+    cubes = {c: (A[:3, :3], A[:3, 3]) for c, A in W.items()}; seen = [(n, c, np.concatenate([m['obj'] for m in v['ms']]), np.concatenate([m['img'] for m in v['ms']]), 1.) for n, i in enumerate(at) for c, v in S[i]['cubes'].items() if c in W]
+    if len(at) < 2: cam, X, _, others = adjust(cam, [], seen, cubes, fsig); return at, sorted(out), cam, others, X
+    pairs = neighbours(cam, np.mean([t for _, t in cubes.values()], axis=0)); near = {}
+    for tol in (30., 8., 4.):
+        def match(p):
+            # kept only once the cameras are nearly right and few pairs are near the lines: in all they take gigabytes
+            found = near.get(p) or alike(cam, F, *p, 8*tol)
+            if tol == 8: near[p] = found
+            return matches(cam, F, *p, tol, found)
+        with ThreadPoolExecutor(4) as ex: M = dict(zip(pairs, ex.map(match, pairs)))
+        tr = tracks(M, F, cam, tol); cam, X, cubes, others = adjust(cam, tr, seen, cubes, fsig); say(tol, {k: len(m[0]) for k, m in M.items()}, len(tr), 'f', cam.f.round(), 'k', cam.k.round(4))
+    return at, sorted(out), cam, others, X
+
+def neighbours(cam, middle, most=6):
+    """pairs of photos to compare: every photo with those taken from the nearest directions"""
+    d = np.array([cam.eye(i)-middle for i in range(len(cam.R))]); d /= np.linalg.norm(d, axis=1, keepdims=True); order = np.argsort(-(d @ d.T-2*np.eye(len(d))), axis=1, kind='stable')
+    return sorted({(min(i, int(j)), max(i, int(j))) for i in range(len(d)) for j in order[i, :most] if j != i})
+
+def first_cameras(S, Cm, at):
+    """what the cubes alone say, and how far off the focal lengths may be"""
+    groups = sorted({S[i]['group'] for i in at}, key=str); of = {g: [S[i] for i in at if S[i]['group'] == g] for g in groups}
+    cam = Cameras([Cm[i][:3, :3] for i in at], [Cm[i][:3, 3] for i in at], [float(np.median([s['f'] for s in of[g]])) for g in groups], [0.]*len(groups), [groups.index(S[i]['group']) for i in at], [[(q-1)/2 for q in S[i]['wh']] for i in at], [S[i]['wh'] for i in at])
+    return cam, [.02 if all(s['fsrc'] == 'EXIF' for s in of[g]) else .3 for g in groups]
+
+
+# --- the same place in another photo
+AROUND = [np.array([0, 0, 1.])] + [np.array([np.cos(a), np.sin(a), 0]) for a in np.arange(16)*np.pi/8]     # ways a surface may face: up, or upright
+WINDOWS = [(h, np.array(o)*h) for h in (16., 36.) for o in ((0, 0), (.8, .8), (-.8, .8), (.8, -.8), (-.8, -.8))]  # around the place or beside it, as it may be on an edge
+GRID = np.linspace(1/FAR, 1/NEAR, 1600)
+
+class Pictures:
+    """grey photos in halved sizes, read when needed"""
+    def __init__(self, paths): self.paths, self.kept = paths, {}
+    def __getitem__(self, i):
+        if i not in self.kept:
+            g = cv2.cvtColor(C.load(self.paths[i])[0], cv2.COLOR_BGR2GRAY); self.kept[i] = [g] + [g := cv2.pyrDown(g) for _ in range(4)]
+        return self.kept[i]
+
+def sample(levels, l, xy):
+    xy = ((xy+.5)/2**l-.5).astype(np.float32); return cv2.remap(levels[l].astype(np.float32) if levels[l].dtype != np.uint8 else levels[l], xy[..., 0], xy[..., 1], cv2.INTER_LINEAR, borderValue=0).astype(np.float32)
+
+def depths(cam, i, x, j, wh, step=2.5):
+    """places along the ray through x, `step` pixels apart in photo j, as distances along it"""
+    e, d = cam.eye(i), cam.rays(i, x[None])[0]; z = 1/np.linspace(1/NEAR, 1/FAR, 400); p, _ = cam.pixel(j, e + z[:, None]*d); ok = np.isfinite(p).all(1) & (p >= 0).all(1) & (p < wh).all(1)
+    if ok.sum() < 2: return None
+    a = np.r_[0, np.cumsum(np.where(ok[1:] & ok[:-1], np.nan_to_num(np.linalg.norm(np.diff(p, axis=0), axis=1)), 0))]
+    return 1/np.interp(np.arange(0, a[-1], step), a, 1/z) if a[-1] > step else None
+
+def likeness(cam, pics, i, x, j, window, z):
+    """how much photo j at each distance looks like photo i around x, over the ways the surface may face"""
+    half, off = window; g = np.linspace(-half, half, 9); uv = np.stack(np.meshgrid(g, g), -1).reshape(-1, 2)+off; l = max(0, min(4, int(np.log2(half/4)))); a = sample(pics[i], l, (x+uv)[None])[0]; spread = a.std()
+    if spread < 3: return None
+    a = (a-a.mean())/spread; e, D = cam.eye(i), cam.rays(i, np.vstack([x[None], x+uv])); d0, D = D[0], D[1:]; Q = e+z[:, None]*d0; to = cam.eye(j)-Q; out = np.full(len(z), -1.); mid = len(uv)//2
+    for N in AROUND:
+        s0 = d0 @ N
+        if abs(s0) < .1*np.linalg.norm(d0): continue
+        s = D @ N; k = s0/np.where(np.abs(s) < 1e-9, 1e-9, s)
+        if (k <= .2).any() or (k > 5).any(): continue
+        good = np.flatnonzero((to @ N)*-s0 > .1*np.linalg.norm(to, axis=1)*abs(s0))
+        if not len(good): continue
+        p, _ = cam.pixel(j, e + (z[good, None]*k[None])[..., None]*D[None]); fine = np.isfinite(p).all((1, 2)); good, p = good[fine], p[fine]
+        if not len(good): continue
+        m = int(np.clip(round(np.log2(max(np.median(np.linalg.norm(p[:, mid+1]-p[:, mid], axis=1)), 1))), 0, 4)); b = sample(pics[j], m, p); b -= b.mean(1, keepdims=True)
+        out[good] = np.maximum(out[good], (b*a).mean(1)/np.maximum(b.std(1), 3))
+    return out
+
+def candidates(cam, pics, i, x, j, near=12.):
+    """[(distance, pixel, likeness, how much more than anywhere else, window)] of the best place for each window"""
+    wh = np.array(pics[j][0].shape[::-1]); z = depths(cam, i, x, j, wh); out = []
+    if z is None or len(z) < 3: return out
+    p, _ = cam.pixel(j, cam.eye(i)+z[:, None]*cam.rays(i, x[None])[0])
+    for n, w in enumerate(WINDOWS):
+        v = likeness(cam, pics, i, x, j, w, z)
+        if v is None: continue
+        k = v.argmax(); far = np.linalg.norm(p-p[k], axis=1) > near; out.append((z[k], p[k], v[k], v[k]-(v[far].max() if far.any() else 0), n))
+    return out
+
+# --- answers
+READ = 2.               # px, how exactly a place is found
+class Scene:
+    def __init__(self, paths, at, moved, cam, others, X):
+        self.at, self.moved, self.cam, self.others, self.X = at, moved, cam, others, X; self.pics = Pictures([paths[i] for i in at]); self.pool = ThreadPoolExecutor(min(8, os.cpu_count() or 2))
+
+    def ways(self, i, x):
+        """the other photos, the best to look at first, with the line on which the place must be"""
+        e, d = self.cam.eye(i), self.cam.rays(i, x[None])[0]; z = 1/np.linspace(1/NEAR, 1/FAR, 160); usual = 1500.
+        if len(self.X):
+            p, depth = self.cam.pixel(i, self.X); ok = np.isfinite(p).all(1) & (depth > 0)
+            if ok.any(): usual = float(np.median(depth[ok][np.argsort(np.linalg.norm(p[ok]-x, axis=1))[:7]]))
+        out = []
+        for j in range(len(self.at)):
+            if j == i: continue
+            p, _ = self.cam.pixel(j, e+z[:, None]*d); ok = np.isfinite(p).all(1) & (p >= 0).all(1) & (p < self.cam.wh[j]).all(1)
+            if ok.sum() < 2: continue
+            P = e+usual*d; a, b = e-P, self.cam.eye(j)-P; angle = np.degrees(np.arccos(np.clip(a @ b/np.linalg.norm(a)/np.linalg.norm(b), -1, 1))); there = ok[np.abs(z-usual).argmin()]
+            k = np.flatnonzero(ok); line = p[k[0]:k[-1]+1]; line = line[np.isfinite(line).all(1)]; out.append((float(np.exp(-((angle-30)/30)**2)+.7*there), j, line))
+        return sorted(out, key=lambda q: -q[0])
+
+    def find(self, i, x):
+        i, x = self.at.index(i), np.array(x, float); ways = self.ways(i, x); hits = []
+        for (_, j, _), got in zip(ways, self.pool.map(lambda w: candidates(self.cam, self.pics, i, x, w[1]), ways[:6])): hits += [(j, *h) for h in got]
+        sure, spots = self.agreed(i, x, [w[1] for w in ways], hits); return dict(sure=sure, seen=[dict(photo=self.at[j], line=line.round(1).tolist(), spot=spots.get(j)) for _, j, line in ways])
+
+    def agreed(self, i, x, photos, hits):
+        """What the windows and photos agree on. Sure only when nothing else comes close: beside an edge
+        the wall behind it is as good an answer as the thing itself."""
+        if not hits: return False, {}
+        e, d = self.cam.eye(i), self.cam.rays(i, x[None])[0]; P = np.array([[self.cam.pixel(j, e+h[1]*d[None])[0][0] for j in photos] for h in hits]); of = np.array([h[0] for h in hits])
+        w = np.array([max(0, h[3]-.8)*5*np.clip(h[4]/.1, 0, 1) for h in hits]); same = np.nan_to_num(np.linalg.norm(P[:, None]-P[None], axis=3), nan=0.).max(2) < 20
+        def top(use):
+            """the best supported answer among some of the hits, its support and that of the next one"""
+            full = (same & use) @ w*use; q = int(full.argmax()); return q, full[q], max((full[r] for r in np.flatnonzero(~same[q] & use)), default=0.)
+        def spots(q, use):
+            by = {}
+            for r in np.flatnonzero(same[q] & use & (w > 0)): by.setdefault(int(of[r]), []).append(r)
+            return {j: hits[max(r, key=lambda n: w[n])][2].round(1).tolist() for j, r in by.items() if w[r].sum() > .1}
+        everything = np.ones(len(hits), bool); q, full, rival = top(everything); found = spots(q, everything)
+        if len(found) > 1 and full > 3 and rival < .3*full: return True, found
+        alone = {}
+        for j in set(of.tolist()):
+            q, own, second = top(of == j)
+            if own > 4 and second < .15*own and (w[~same[q] & (of != j)].sum() < .5*own): return True, spots(q, of == j)
+            if own > 2 and second < .7*own: alone.update(spots(q, of == j))
+        return False, alone
+
+    @staticmethod
+    def place(cam, end):
+        """the place nearest to all the rays, each counted by how exact it is there"""
+        M, v = np.zeros((3, 3)), np.zeros(3); X = None
+        for _ in range(2):
+            for i, x, s in end:
+                D = cam.rays(i, x[None])[0]; D = D/np.linalg.norm(D); e = cam.eye(i); w = 1/s**2/(1. if X is None else ((X-e) @ (X-e))/1e6); Q = (np.eye(3)-np.outer(D, D))*w; M += Q; v += Q @ e
+            X = np.linalg.solve(M, v); M, v = np.zeros((3, 3)), np.zeros(3)
+        return X
+
+    def ends(self, ends):
+        ends = [[(self.at.index(i), np.array([x, y], float), max(s, READ)) for i, x, y, s in end] for end in ends]; P = [self.place(self.cam, end) for end in ends]; out = dict(spots=[], off=[])
+        for X, end in zip(P, ends):
+            p = [self.cam.pixel(j, X[None]) for j in range(len(self.at))]; out['off'].append(round(float(max(np.nan_to_num(np.linalg.norm(p[i][0][0]-x), nan=1e4) for i, x, _ in end)), 1))
+            out['spots'].append({self.at[j]: q[0].round(1).tolist() for j, (q, z) in enumerate(p) if z[0] > 1 and (q[0] >= 0).all() and (q[0] < self.cam.wh[j]).all()})
+        if len(P) == 2:
+            ends = [[(i, x, max(s, off/2)) for i, x, s in end] for end, off in zip(ends, out['off'])]     # rays that miss each other were not read that exactly
+            rng = np.random.default_rng(0); tried = [float(np.linalg.norm(np.subtract(*[self.place(c, [(i, x+rng.normal(0, s, 2), s) for i, x, s in end]) for end in ends]))) for c in self.others for _ in range(3)]
+            size = float(np.linalg.norm(P[0]-P[1])); out.update(size=round(size, 2), give=round(2*max(float(np.std(tried)), .002*size), 2))
+        return out
+
+
+def digest(paths):
+    h = hashlib.sha256(json.dumps([VERSION, C.SIZE], sort_keys=True).encode())
+    for p in paths:
+        with open(p, 'rb') as f: h.update(hashlib.sha256(f.read()).digest())
+    return h.hexdigest()
+
+def packed(c): return {k: getattr(c, k).tolist() for k in ('R', 't', 'f', 'k', 'lens', 'mids', 'wh')}
+def unpacked(d): return Cameras(**d)
+
+def opened(paths, keep):
+    key = digest(paths)
+    try:
+        with open(keep) as f: d = json.load(f)
+        if d['key'] == key: return d['at'], d['moved'], unpacked(d['cam']), [unpacked(o) for o in d['others']], np.array(d['X']).reshape(-1, 3)
+    except (OSError, ValueError, KeyError, TypeError): pass
+    s = solve(paths)
+    if s and keep:
+        os.makedirs(os.path.dirname(os.path.abspath(keep)), exist_ok=True); part = f'{keep}.{os.getpid()}'
+        with open(part, 'w') as f: json.dump(dict(key=key, at=s[0], moved=s[1], cam=packed(s[2]), others=[packed(o) for o in s[3]], X=s[4].round(1).tolist()), f)
+        os.replace(part, keep)
+    return s
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); a.add_argument('photos', nargs='+'); a.add_argument('--keep', default=''); a = a.parse_args(); s = opened(a.photos, a.keep)
+    say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True); say(dict(photos=s[0], sizes=s[2].wh.tolist(), moved=s[1]) if s else dict(photos=[], sizes=[], moved=[]))
+    if not s: return
+    scene = Scene(a.photos, *s); cv2.setNumThreads(1)
+    for line in sys.stdin:
+        try:
+            q = json.loads(line); say(scene.find(q['find'][0], q['find'][1:]) if 'find' in q else scene.ends(q['ends']))
+        except (ValueError, KeyError, IndexError, TypeError, np.linalg.LinAlgError) as e: say(dict(error=f'{type(e).__name__}: {e}'))
+
+if __name__ == '__main__': main()

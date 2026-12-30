@@ -1,5 +1,5 @@
-"""The gallery's tool that measures on a photo with a cube in it: distances on what the cube
-stands on, and heights above it."""
+"""The gallery's tool that measures on a photo with a cube in it: between any places that another
+photo shows too (anywhere.py), and from one photo distances on what the cube stands on and heights above it."""
 
 from __future__ import annotations
 
@@ -9,13 +9,15 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from gi.repository import Gtk
 
-from .gallery import Tool
+from .anywhere import Anywhere, Beside, written
+from .gallery import Canvas, Tool
 from .i18n import _, number
-from .marks import Mark, Marks
-from .placing import Camera, Shot, Spot, View
+from .marks import Mark, Marks, Sheet
+from .placing import Camera, Shot, Spot, View, grid
+from .projects import Project
 from .scene import Look
 from .shapes import Point, Vector, add
-from .zero import Zero, labelled
+from .zero import Surface, Zero, labelled
 
 NEAR = 14  # pixels, to take hold of an end
 READING = 1.5  # pixels on the screen: how exactly a person points
@@ -42,18 +44,14 @@ class Measured(NamedTuple):
         return math.dist(*ends) if ends and len(ends) == 2 else None
 
 
-def written(size: float, sure: float) -> str:
-    """No more digits than the measurement has."""
-    places = 1 if sure < 1 else 0
-    return f"{number(size, places)} ± {number(max(sure, .1), places)} mm"
-
-
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self, zero: Zero):
+    def __init__(self, project: Project, zero: Zero):
         super().__init__("cubit-ruler-symbolic", _("Measure"), _("Distances and heights on the photo (M)"))
-        self.marks = Marks()
+        self.marks, self.surface = Marks(), Surface()
+        self.anywhere = Anywhere(project.path / ".scene.json", self.refresh)
+        self.beside = Beside(self._click_beside, self.refresh)
         self.zero = zero
         zero.changed.append(self.refresh)
         self.done: Dict[Path, List[Tuple[Measured, float]]] = {}  # with how exact it is
@@ -62,12 +60,13 @@ class PhotoMeasure(Tool):
         self._photo: Optional[Path] = None  # the one these belong to
         self._held: Optional[Tuple[int, int, Spot]] = None  # measurement, its end, and where that was
 
-        self.along = Gtk.ToggleButton(label=_("Distance"), active=True, focus_on_click=False)
-        self.upright = Gtk.ToggleButton(label=_("Height"), group=self.along, focus_on_click=False)
-        self.upright.connect("toggled", self._way_changed)
-        ways = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
-        ways.append(self.along)
-        ways.append(self.upright)
+        self.free = Gtk.ToggleButton(label=_("Anywhere"), active=True, focus_on_click=False, tooltip_text=_("Between any places that two photos show"))
+        self.along = Gtk.ToggleButton(label=_("On surface"), group=self.free, focus_on_click=False, tooltip_text=_("From this photo alone, on what the cube stands on"))
+        self.upright = Gtk.ToggleButton(label=_("Height"), group=self.free, focus_on_click=False, tooltip_text=_("From this photo alone, straight up from what the cube stands on"))
+        self.ways = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START, hexpand=True)
+        for way in (self.free, self.along, self.upright):
+            way.connect("toggled", self._way_changed)
+            self.ways.append(way)
         words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
         self.said = Gtk.Label(xalign=0, wrap=True, css_classes=["heading"])
         self.more = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
@@ -76,10 +75,15 @@ class PhotoMeasure(Tool):
         self.clear = Gtk.Button(icon_name="edit-clear-all-symbolic", tooltip_text=_("Remove the measurements"), css_classes=["flat"],
                                 valign=Gtk.Align.CENTER, focus_on_click=False)
         self.clear.connect("clicked", lambda *_a: self._forget())
-        top = Gtk.Box(spacing=10)
-        for widget in (ways, words, self.clear):
-            top.append(widget)
-        self.row.append(top)
+        self.agree = Gtk.Button(label=_("It is here"), css_classes=["suggested-action"], valign=Gtk.Align.CENTER, focus_on_click=False)
+        self.agree.connect("clicked", lambda *_a: self.anywhere.agree(self._there))
+        self.skip = Gtk.Button(label=_("Not seen there"), valign=Gtk.Align.CENTER, focus_on_click=False)
+        self.skip.connect("clicked", self._skip)
+        for widgets in ((self.ways, self.clear), (words, self.skip, self.agree)):
+            line = Gtk.Box(spacing=10)
+            for widget in widgets:
+                line.append(widget)
+            self.row.append(line)
 
     # --- the photo
     @property
@@ -105,6 +109,10 @@ class PhotoMeasure(Tool):
         spot = (x - frame[0]) / scale - .5, (y - frame[1]) / scale - .5
         return spot if all(-.5 <= p < size - .5 for p, size in zip(spot, self.shot.camera.size)) else None
 
+    def close(self) -> None:
+        super().close()
+        self.anywhere.close()
+
     # --- the pointer
     def hover(self, x: float, y: float) -> None:
         self._over = self._spot(x, y)
@@ -115,6 +123,12 @@ class PhotoMeasure(Tool):
         self.refresh()
 
     def click(self, x: float, y: float) -> None:
+        if self.free.get_active():
+            frame = self.page.canvas.frame()
+            at = ((x - frame[0]) / frame[2], (y - frame[1]) / frame[3]) if frame else (-1., -1.)
+            if all(0 <= p < 1 for p in at):
+                self.anywhere.click(self.page.photo, at, self._reading(self.page.canvas, self.page.photo))
+            return
         spot = self._spot(x, y)
         if not spot:
             return
@@ -135,7 +149,29 @@ class PhotoMeasure(Tool):
             self.start = spot
         self.refresh()
 
+    @property
+    def _there(self) -> Optional[Path]:
+        """The photo in which the place is being looked for: the one beside, unless the user went on to another one."""
+        end = self.anywhere.pending
+        return self.page.photo if end and self.beside.photo == end.first else self.beside.photo
+
+    def _skip(self, *_args) -> None:
+        there, first = self._there, self.anywhere.pending.first
+        self.anywhere.skip(there)
+        if there == self.page.photo:
+            self.page.go_to(first)
+
+    def _reading(self, canvas: Canvas, photo: Path) -> float:
+        return READING * self.anywhere.room.sizes[photo][0] / canvas.frame()[2] if self.anywhere.ready(photo) else READING
+
+    def _click_beside(self, at: Spot) -> None:
+        photo, reading = self.beside.photo, self._reading(self.beside.canvas, self.beside.photo)
+        end = self.anywhere.pending or self.anywhere.last
+        (self.anywhere.same if end and photo != end.first else self.anywhere.click)(photo, at, reading)
+
     def grab(self, x: float, y: float) -> bool:
+        if self.free.get_active():
+            return False
         frame, shot = self.page.canvas.frame(), self.shot
         if not frame or not shot or not shot.camera:
             return False
@@ -175,6 +211,10 @@ class PhotoMeasure(Tool):
     def key(self, name: str) -> bool:
         if name == "m":
             self.button.set_active(not self.active)
+        elif name in ("BackSpace", "Delete") and self.active and self.free.get_active():
+            self.anywhere.back()
+        elif name in ("Return", "KP_Enter") and self.active and self.agree.get_visible():
+            self.anywhere.agree(self._there)
         elif name in ("BackSpace", "Delete") and self.active:
             if self.start:
                 self.start = None
@@ -187,7 +227,9 @@ class PhotoMeasure(Tool):
         return True
 
     def cancel(self) -> bool:
-        if self.start:
+        if self.free.get_active() and (self.anywhere.pending or self.anywhere.start):
+            self.anywhere.back()
+        elif self.start:
             self.start = None
             self.refresh()
         else:
@@ -199,8 +241,11 @@ class PhotoMeasure(Tool):
         self.refresh()
 
     def _forget(self) -> None:
-        self.start = None
-        self._here.clear()
+        if self.free.get_active():
+            self.anywhere.forget()
+        else:
+            self.start = None
+            self._here.clear()
         self.refresh()
 
     # --- showing it
@@ -208,17 +253,33 @@ class PhotoMeasure(Tool):
         if not self.page:
             return
         if self.marks.get_parent() is None:
+            self.page.add_layer(self.surface)
             self.page.add_layer(self.marks)
+            self.page.beside(self.beside)
+            self.along.set_active(len(self.page.photos) < 2)
         if self._photo != self.page.photo:
             self._photo, self.start, self._over, self._held = self.page.photo, None, None, None
-        if self.active:
-            self.zero.ask(self.page.photo)
+        free = self.active and self.free.get_active()
+        if free:
+            self._show_anywhere()
+        self.beside.set_visible(free and self.beside.photo is not None)
+        pending = self.anywhere.pending if free else None
+        self.agree.set_visible(bool(pending) and self._there in pending.hints)
+        self.skip.set_visible(bool(pending) and self._there in pending.lines and self._there not in pending.skipped)
+        if free or not self.active:
+            self.marks.set_visible(free)
+            self.surface.show(None)
+            return
+        self.zero.ask(self.page.photo)
         frame, shot = self.page.canvas.frame(), self.shot
-        works = self.active and frame and shot and shot.camera
+        works = frame and shot and shot.camera
         self.marks.set_visible(bool(works))
         self._tell(shot)
         if not works:
+            self.surface.show(None)
             return
+        cube = shot.cubes[self.zero.cube(self.page.photo)]
+        self.surface.show(self._look(), grid(cube.base[2], cube.corners(0.), [add(cube.base, (x, y, 0.), 2.5 * cube.edge) for x, y in ((-1, -1), (1, 1))]))
         marks = self.zero.marks(self.page.photo) if len(shot.cubes) > 1 else []
         for measured, sure in self._here:
             marks.append(self._mark(measured, sure))
@@ -230,6 +291,54 @@ class PhotoMeasure(Tool):
         elif self._over and (at := shot.camera.ground(self._over, self.zero.level(self.page.photo))):
             marks.append(Mark((Point(at),), (), "", None, False))
         self.marks.show(self._look(), marks, None)
+
+    def _show_anywhere(self) -> None:
+        photos, photo, anywhere = self.page.photos, self.page.photo, self.anywhere
+        if len(photos) > 1:
+            anywhere.open(photos)
+        other = anywhere.other(photo)
+        if other:
+            self.beside.show(other, _("Photo {number}").format(number=photos.index(other) + 1), anywhere.around(other))
+            self.beside.marks.show(Sheet(), anywhere.marks(other, self.beside.canvas, True), None)
+        else:
+            self.beside.photo = None
+        self.marks.show(Sheet(), anywhere.marks(photo, self.page.canvas, False), None)
+        said, more = self._advice(photo, other)
+        self.said.set_label(said)
+        self.more.set_label(more)
+        self.more.set_visible(bool(more))
+        self.clear.set_visible(bool(anywhere.done or anywhere.start or anywhere.pending))
+
+    def _advice(self, photo: Path, other: Optional[Path]) -> Tuple[str, str]:
+        anywhere, room = self.anywhere, self.anywhere.room
+        if not room:
+            return _("One photo is not enough"), _("With a photo from another side, anything that both show can be measured.")
+        if room.known is None:
+            return _("Comparing the photos"), _("To know where each was taken from. The first time it can take a minute or two.")
+        if not room.known:
+            return _("The photos could not be compared"), ""
+        if photo in room.moved:
+            return _("The cube stood elsewhere in this photo"), _("Photos can be used together while the cube stays where it is.")
+        if photo not in room.sizes:
+            return _("There is no cube in this photo"), _("It is the cube that gives the scale.")
+        if not other:
+            return _("One photo is not enough"), _("With a photo from another side, anything that both show can be measured.")
+        if anywhere.missed:
+            return _("That cannot be the same place"), _("In the other photo it has to be on the line.")
+        if anywhere.nowhere:
+            return _("No other photo shows this place"), _("One more photo from another side would help.")
+        if anywhere.pending:
+            if not anywhere.pending.searched:
+                return _("Looking for it in the other photos"), ""
+            if self._there == photo:
+                return _("Click the same place here"), _("It has to be on the line.")
+            if other in anywhere.pending.hints:
+                return _("Is it the same place in the other photo?"), _("If not, click the right one there. It has to be on the line.")
+            return _("Click the same place in the other photo"), _("It has to be on the line.")
+        if anywhere.done and anywhere.done[-1].rough and not anywhere.start:
+            return _("Click one end"), _("Zoom in on the places, in both photos, for a more exact number.")
+        return (_("Now the other end") if anywhere.start else _("Click one end"),
+                _("Should the other photo show another place, click the right one there.") if anywhere.last else _("Anything that two photos show can be measured."))
 
     def _look(self) -> Look:
         return View(self.shot.camera, self.page.canvas.frame(), (0., 0., 0.), (1., 1., 1.)).look()._replace(near=1.)
@@ -243,7 +352,6 @@ class PhotoMeasure(Tool):
     def _tell(self, shot: Optional[Shot]) -> None:
         known = self.zero.known(self.page.photo)
         ready = bool(shot and shot.camera)
-        self.along.get_parent().set_visible(ready)
         self.clear.set_visible(ready and bool(self.start or self._here))
         if not known:
             said, more = _("Looking for the cube"), ""
@@ -256,7 +364,7 @@ class PhotoMeasure(Tool):
             more = _("The height is measured straight up from the surface the cube stands on.")
         else:
             said = _("Now the other end") if self.start else _("Click one end")
-            more = _("Both ends have to be on the surface the cube stands on.")
+            more = _("Both ends have to lie on the surface with the grid. For anything else choose Anywhere.")
         if ready and len(shot.cubes) > 1:
             more += " " + _("The label above another cube moves 0 to its bottom.")
         if ready and shot.on(self.zero.cube(self.page.photo)).doubtful:

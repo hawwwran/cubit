@@ -4,7 +4,7 @@ handle that moves the cut."""
 from __future__ import annotations
 
 import math
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from gi.repository import Gdk, Graphene, Gsk, Gtk
 
@@ -54,15 +54,30 @@ def _level(shape: Shape) -> Vector:
     return shape.center
 
 
+class Sheet:
+    """Stands in for a Look when the places are already where they are drawn: (x, y, 0) in pixels of the widget."""
+    @staticmethod
+    def ahead(_place: Vector) -> bool:
+        return True
+
+    @staticmethod
+    def project(place: Vector) -> Tuple[float, float]:
+        return place[0], place[1]
+
+    @staticmethod
+    def line(places: Sequence[Vector]) -> List[List[Tuple[float, float]]]:
+        return [[place[:2] for place in places]]
+
+
 class Marks(Gtk.Widget):
     def __init__(self):
         super().__init__(can_target=False, overflow=Gtk.Overflow.HIDDEN)
-        self.look: Optional[Look] = None
+        self.look: Union[Look, Sheet, None] = None
         self.marks: Sequence[Mark] = ()
         self._labels: List[Tuple[Tuple[float, float, float, float], Mark]] = []  # where they were drawn
         self.handle: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None  # its place and the direction it moves in
 
-    def show(self, look: Look, marks: Sequence[Mark], handle) -> None:
+    def show(self, look: Union[Look, Sheet], marks: Sequence[Mark], handle) -> None:
         self.look, self.marks, self.handle = look, marks, handle
         self.queue_draw()
 

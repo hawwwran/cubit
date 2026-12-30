@@ -73,6 +73,7 @@ flowboxchild { padding: 0; }
 .gallery { background-color: #202425; color: #fff; }
 .gallery .way { margin: 14px; min-width: 42px; min-height: 42px; }
 .gallery .way:disabled { opacity: 0; }
+.beside .name { padding: 4px 11px; border-radius: 99px; font-size: .85em; }
 .strip { background-color: #202425; }
 .thumb { padding: 0; border-radius: 8px; opacity: .55; }
 .thumb:hover { opacity: .85; }

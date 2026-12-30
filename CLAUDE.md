@@ -9,6 +9,8 @@ GTK 4 / libadwaita app in Python; `README.md` says what it does and which file d
   Bash and sends every command through `toolbox/confine.py`. Neither goes without the other.
   `tests/test_core.py` and `tests/test_confine.py` check this. After a Claude Code update, check that
   `CLAUDE_CODE_SHELL_PREFIX` still gets every command, also those in the background. After a Codex update, look at `codex features list` for new ways out.
+- `toolbox/measuring-cube/scripts/scene.py` is the app's, not part of the skill's instructions: `room.py` keeps it running while
+  someone measures. After a change in it raise its `VERSION`, or projects keep the old result.
 - What differs between the agents stays in their two modules, behind the interface in `agents.py`.
 - No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `agents.py`, `claude.py`, `codex.py`, `toolbox.py`, `markup.py`, `mesh.py`, `scene.py`, `shapes.py`, `picking.py`, `placing.py`, `host.py`.
 - English is the main language: file names, code, comments, the skill. Czech is a localization and lives in

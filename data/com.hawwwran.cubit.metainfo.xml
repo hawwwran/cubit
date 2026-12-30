@@ -85,6 +85,16 @@
   </screenshots>
 
   <releases>
+    <release version="0.5.1" date="2026-12-30T13:50:38Z">
+      <description>
+        <ul>
+          <li>Measuring on a photo now works between any two places that at least two photos of the project show, not only on the surface the cube stands on. Cubit looks for each place in the other photos and asks you to point at it when it is not sure.</li>
+          <li>Measuring from a single photo is still there as "On surface" (previously "Distance") and "Height", and a grid now shows which surface is being measured.</li>
+          <li>With several cubes in a photo, heights are now counted from the bottom of the lowest cube that reads well; click another cube to count from its bottom instead.</li>
+          <li>When a model is drawn over a photo, a grid with the model's footprint shows where in the room it stands.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-30T12:06:52Z">
       <description>
         <ul>

@@ -11,8 +11,9 @@ import posixpath
 import zipfile
 import zlib
 from array import array
+from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 from xml.parsers import expat
 
 DEFAULT_COLOR = (165, 172, 184)  # what SolidCraft draws in the thumbnail of a model without colours
@@ -27,11 +28,26 @@ class Unreadable(Exception):
     """The file is not a 3MF model, or there is nothing to show in it."""
 
 
+class Body(NamedTuple):
+    first: int  # triangle
+    count: int
+    color: Tuple[int, ...]  # the one most of it has
+    closed: bool  # it has an inside
+    slivers: Tuple[Tuple[int, int, int], ...]  # triangles without area, not among the others: they only close gaps
+
+
 class Model:
-    """Millimetres. Three corners per triangle, two ends per edge."""
+    """Millimetres. For drawing: three corners per triangle, two ends per edge. For measuring:
+    the same triangles by the numbers of their vertices, and what lies beside them."""
 
     def __init__(self):
         self.points, self.normals, self.colors, self.edges = array("f"), array("f"), array("B"), array("f")
+        self.vertices: List[Tuple[float, float, float]] = []
+        self.corners = array("i")  # three vertices per triangle
+        self.beside = array("i")  # the triangle over each of its sides (1-2, 2-3, 3-1); -1 for none, or several
+        self.facets: List[Tuple[float, float, float]] = []  # the normal of each triangle
+        self.creases: List[Tuple[int, int]] = []  # the edges by their vertices
+        self.bodies: List[Body] = []
         self.low: List[float] = []
         self.high: List[float] = []
 
@@ -163,7 +179,7 @@ def _add(model: Model, thing: _Object, groups: Dict[str, List[Tuple[int, ...]]],
     points = [(x * a + y * d + z * g + j, x * b + y * e + z * h + k, x * c + y * f + z * i + l) for x, y, z in same]
 
     # A face's normal as long as its area is large, so that big faces weigh more in a shared one.
-    faces, around, sides = [], [[] for _ in points], {}
+    faces, slivers, around, sides = [], [], [[] for _ in points], {}
     for v1, v2, v3, pid, *indexes in thing.triangles:
         if min(v1, v2, v3) < 0:
             raise ValueError("a negative vertex")
@@ -173,7 +189,9 @@ def _add(model: Model, thing: _Object, groups: Dict[str, List[Tuple[int, ...]]],
         nx, ny, nz = y2 * z3 - z2 * y3, z2 * x3 - x2 * z3, x2 * y3 - y2 * x3
         length = (nx * nx + ny * ny + nz * nz) ** .5
         if not length:
-            continue  # it has no area
+            if len({v1, v2, v3}) == 3:
+                slivers.append((v1, v2, v3))
+            continue
         face = len(faces)
         normal = (nx / length, ny / length, nz / length)
         faces.append((v1, v2, v3, normal, pid, indexes))
@@ -189,17 +207,34 @@ def _add(model: Model, thing: _Object, groups: Dict[str, List[Tuple[int, ...]]],
             group[3] += nz
             group[4].add(face)
         for side in ((v1, v2) if v1 < v2 else (v2, v1), (v2, v3) if v2 < v3 else (v3, v2), (v1, v3) if v1 < v3 else (v3, v1)):
-            sides.setdefault(side, []).append(normal)
+            sides.setdefault(side, []).append(face)
 
-    for face, (v1, v2, v3, _normal, pid, indexes) in enumerate(faces):
+    if not faces:
+        return
+    first, start = len(model.facets), len(model.vertices)
+    model.vertices.extend(points)
+    painted: Counter = Counter()
+    for face, (v1, v2, v3, normal, pid, indexes) in enumerate(faces):
         colors = groups.get(pid)
+        painted[tuple(colors[indexes[0]]) if colors else DEFAULT_COLOR] += 1
+        model.facets.append(normal)
+        model.corners.extend((start + v1, start + v2, start + v3))
+        for side in ((v1, v2) if v1 < v2 else (v2, v1), (v2, v3) if v2 < v3 else (v3, v2), (v1, v3) if v1 < v3 else (v3, v1)):
+            two = sides[side]
+            model.beside.append(first + two[two[0] == face] if len(two) == 2 else -1)
         for corner, index in zip((v1, v2, v3), indexes):
             group = next(g for g in around[corner] if face in g[4])
             model.points.extend(points[corner])
             model.normals.extend(group[1:4])
             model.colors.extend(colors[index] if colors else DEFAULT_COLOR)
-    for (v1, v2), normals in sides.items():
-        n, m = normals[0], normals[-1]
-        if len(normals) != 2 or n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < CREASE:
+    for (v1, v2), two in sides.items():
+        n, m = faces[two[0]][3], faces[two[-1]][3]
+        if len(two) != 2 or n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < CREASE:
             model.edges.extend(points[v1])
             model.edges.extend(points[v2])
+            model.creases.append((start + v1, start + v2))
+    open_sides = {side for side, two in sides.items() if len(two) % 2}
+    for v1, v2, v3 in slivers:
+        open_sides ^= {(min(side), max(side)) for side in ((v1, v2), (v2, v3), (v3, v1))}
+    model.bodies.append(Body(first, len(faces), painted.most_common(1)[0][0], not open_sides,
+                             tuple((start + v1, start + v2, start + v3) for v1, v2, v3 in slivers)))

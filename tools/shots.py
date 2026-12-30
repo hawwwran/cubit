@@ -101,6 +101,10 @@ def run(_app):
         window.views.push(ModelPage(next(folder.glob("*.3mf"))))
         spin(3)
         shot("model")
+        page = window.views.get_visible_page()
+        page.view.tools.measure.set_active(True)
+        page.view.tools.cutting.set_active(True)
+        shot("model-cut")
         window.views.pop()
     if "question" in scenes:
         window.current.send("Now add a shelf under the top, please." if english else "Přidej tam prosím ještě polici pod desku.", [])

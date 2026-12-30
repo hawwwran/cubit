@@ -64,6 +64,15 @@ CS = {
     "Try again": "Zkusit znovu", "Cubit was closed before the work was finished": "Cubit se zavřel dřív, než byla práce hotová",
     # results
     "Save a copy": "Uložit kopii", "Open": "Otevřít", "Click to enlarge": "Kliknutím zvětšíš", "Saved as {name}": "Uloženo jako {name}",
+    "Measure": "Měřit", "Cut": "Řez", "Sizes, distances and angles (M)": "Rozměry, vzdálenosti a úhly (M)", "See inside (C)": "Podívat se dovnitř (C)", "Reading the shapes": "Rozpoznávám tvary",
+    "Point at an edge, a face or a round part": "Ukaž na hranu, plochu nebo kulatou část",
+    "Click it, then another one for the distance between them": "Klikni na ni a pak na další, změří se vzdálenost mezi nimi",
+    "Click something else for the distance": "Klikni na něco dalšího a změří se vzdálenost",
+    "Point": "Bod", "Length": "Délka", "Diameter": "Průměr", "Radius": "Poloměr", "Area": "Plocha", "Distance": "Vzdálenost", "Angle": "Úhel",
+    "Remove the measurements": "Smazat měření", "By a face": "Podle plochy",
+    "Click a flat face to cut along it, or a round part to cut across it": "Klikni na rovnou plochu a řez povede podél ní, nebo na kulatou část a povede napříč",
+    "Cut lengthwise or across": "Řezat podélně nebo napříč", "Show the other half": "Ukázat druhou půlku", "Position of the cut (mm)": "Poloha řezu (mm)",
+    "Cut across {axis}": "Řez napříč osou {axis}",
     "View in 3D": "Zobrazit ve 3D", "Reset the view": "Vrátit pohled", "Open in another application": "Otevřít v jiné aplikaci",
     "Drag to turn · scroll to zoom · Shift and drag to move": "Tažením otáčíš · kolečkem přibližuješ · se Shiftem posouváš",
     "This model cannot be read": "Tenhle model se nedá přečíst", "This computer cannot show 3D models": "Tenhle počítač neumí zobrazit 3D modely",
@@ -124,6 +133,14 @@ CZECH = _language() == "cs"
 
 def _(text: str) -> str:
     return CS.get(text, text) if CZECH else text
+
+
+def number(value: float, places: int = 2) -> str:
+    text = f"{value:.{places}f}"
+    if places:
+        text = text.rstrip("0").rstrip(".")
+    text = "0" if text == "-0" else text
+    return text.replace(".", ",") if CZECH else text
 
 
 def steps(count: int) -> str:

@@ -8,18 +8,21 @@ from __future__ import annotations
 import ctypes
 import math
 from ctypes import POINTER, byref, c_char_p, c_float, c_int, c_uint, c_void_p
-from typing import List, Tuple
+from array import array
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 from .mesh import Model
+from .shapes import Cut, Vector, add, dot, unit
 
-TRIANGLES, LINES, FLOAT, UNSIGNED_BYTE = 4, 1, 0x1406, 0x1401
+TRIANGLES, FAN, LINES, LOOP, FLOAT, UNSIGNED_BYTE = 4, 6, 1, 2, 0x1406, 0x1401
 ARRAY_BUFFER, STATIC_DRAW = 0x8892, 0x88E4
 VERTEX_SHADER, FRAGMENT_SHADER, COMPILE_STATUS, LINK_STATUS = 0x8B31, 0x8B30, 0x8B81, 0x8B82
+STENCIL_BIT, STENCIL_TEST, KEEP, ZERO, INVERT, ALWAYS, NOTEQUAL = 0x400, 0x0B90, 0x1E00, 0, 0x150A, 0x0207, 0x0205
 COLOR_BIT, DEPTH_BIT, DEPTH_TEST, BLEND, LEQUAL, OFFSET_FILL = 0x4000, 0x100, 0x0B71, 0x0BE2, 0x0203, 0x8037
 ONE, ONE_MINUS_ALPHA = 1, 0x0303
 FRAMEBUFFER, READ_BUFFER, DRAW_BUFFER, DRAW_BINDING, RENDERBUFFER = 0x8D40, 0x8CA8, 0x8CA9, 0x8CA6, 0x8D41
-COLOR_ATTACHMENT, DEPTH_ATTACHMENT, COMPLETE = 0x8CE0, 0x8D00, 0x8CD5
-RGBA, RGBA8, DEPTH24, MAX_SAMPLES, NEAREST = 0x1908, 0x8058, 0x81A6, 0x8D57, 0x2600
+COLOR_ATTACHMENT, DEPTH_STENCIL_ATTACHMENT, COMPLETE = 0x8CE0, 0x821A, 0x8CD5
+RGBA, RGBA8, DEPTH24_STENCIL8, MAX_SAMPLES, NEAREST = 0x1908, 0x8058, 0x88F0, 0x8D57, 0x2600
 
 _ARGUMENTS = {
     "GenVertexArrays": (c_int, c_void_p), "BindVertexArray": (c_uint,), "DeleteVertexArrays": (c_int, c_void_p),
@@ -29,9 +32,10 @@ _ARGUMENTS = {
     "GetShaderiv": (c_uint, c_uint, c_void_p), "GetShaderInfoLog": (c_uint, c_int, c_void_p, c_char_p),
     "AttachShader": (c_uint, c_uint), "BindAttribLocation": (c_uint, c_uint, c_char_p), "LinkProgram": (c_uint,),
     "GetProgramiv": (c_uint, c_uint, c_void_p), "UseProgram": (c_uint,), "DeleteProgram": (c_uint,),
-    "UniformMatrix4fv": (c_int, c_int, ctypes.c_ubyte, c_void_p), "Uniform1f": (c_int, c_float),
+    "UniformMatrix4fv": (c_int, c_int, ctypes.c_ubyte, c_void_p), "Uniform1i": (c_int, c_int), "Uniform2i": (c_int, c_int, c_int), "Uniform4f": (c_int,) + (c_float,) * 4,
     "EnableVertexAttribArray": (c_uint,), "VertexAttribPointer": (c_uint, c_int, c_uint, ctypes.c_ubyte, c_int, c_void_p),
     "DrawArrays": (c_uint, c_int, c_int), "Enable": (c_uint,), "Disable": (c_uint,), "DepthFunc": (c_uint,), "DepthMask": (ctypes.c_ubyte,),
+    "ColorMask": (ctypes.c_ubyte,) * 4, "StencilFunc": (c_uint, c_int, c_uint), "StencilOp": (c_uint,) * 3,
     "BlendFunc": (c_uint, c_uint), "ClearColor": (c_float,) * 4, "Clear": (c_uint,), "PolygonOffset": (c_float, c_float),
     "Viewport": (c_int,) * 4, "GetIntegerv": (c_uint, c_void_p), "GenFramebuffers": (c_int, c_void_p), "BindFramebuffer": (c_uint, c_uint),
     "DeleteFramebuffers": (c_int, c_void_p), "GenRenderbuffers": (c_int, c_void_p), "BindRenderbuffer": (c_uint, c_uint),
@@ -44,20 +48,30 @@ _ANSWERS = {"CreateShader": (c_uint, c_uint), "CreateProgram": (c_uint,), "GetUn
 
 VERTEX = """
 in vec3 place; in vec3 normal; in vec3 color;
-uniform mat4 view; uniform mat4 projection;
-out vec3 at; out vec3 facing; out vec3 paint;
+uniform mat4 view; uniform mat4 projection; uniform vec4 plane; uniform ivec2 numbers;
+out vec3 at; out vec3 facing; out vec3 paint; out vec3 spot; out float over; flat out int number;
 void main() {
   vec4 seen = view * vec4(place, 1.0);
   at = seen.xyz; facing = mat3(view) * normal; paint = color;
+  spot = place; over = dot(plane.xyz, place) - plane.w; number = numbers.x + numbers.y * (gl_VertexID / 3);
   gl_Position = projection * seen;
 }"""
 # Light from the upper left behind the viewer, and a weaker one from the right.
 FRAGMENT = """
-in vec3 at; in vec3 facing; in vec3 paint;
-uniform float line;
+in vec3 at; in vec3 facing; in vec3 paint; in vec3 spot; in float over; flat in int number;
+uniform int mode; uniform vec4 tint; uniform vec4 hatch;
 out vec4 result;
 void main() {
-  if (line > 0.5) { result = vec4(vec3(0.13, 0.15, 0.18) * 0.75, 0.75); return; }
+  if (over > 0.0) discard;
+  if (mode == 1) { result = vec4(tint.rgb * tint.a, tint.a); return; }
+  if (mode == 2) {
+    float across = dot(spot, hatch.xyz) * hatch.w, soft = fwidth(across), off = abs(fract(across) - 0.5);
+    float stripe = 1.0 - smoothstep(0.06, 0.06 + soft, off);
+    vec3 other = dot(tint.rgb, vec3(0.3, 0.6, 0.1)) > 0.35 ? vec3(0.0) : vec3(1.0);
+    result = vec4(mix(tint.rgb, other, 0.06 + 0.26 * stripe), 1.0);
+    return;
+  }
+  if (mode == 3) { result = vec4(number & 255, (number >> 8) & 255, (number >> 16) & 255, 255) / 255.0; return; }
   vec3 eye = normalize(-at), n = normalize(facing);
   if (dot(n, eye) < 0.0) n = -n;
   vec3 key = normalize(vec3(-0.35, 0.8, 0.75)), fill = normalize(vec3(0.8, 0.1, 0.5));
@@ -99,6 +113,51 @@ class _GL:
         getattr(self, f"Delete{kind}")(len(names), (c_uint * len(names))(*names))
 
 
+class Look(NamedTuple):
+    """What the camera sees in a view of some size, in pixels from the upper left corner."""
+    eye: Vector
+    right: Vector
+    up: Vector
+    toward: Vector
+    middle: Tuple[float, float]
+    focus: float  # pixels per millimetre, one millimetre from the eye
+    near: float  # what is closer to the eye, or behind it, has no place in the view
+
+    def ahead(self, point: Vector) -> bool:
+        return -dot(add(point, self.eye, -1), self.toward) >= self.near
+
+    def line(self, points: Sequence[Vector]) -> List[List[Tuple[float, float]]]:
+        """The parts of a line that are ahead."""
+        parts: List[List[Tuple[float, float]]] = [[]]
+        for i, point in enumerate(points):
+            if i and self.ahead(point) != self.ahead(points[i - 1]):
+                last = points[i - 1]
+                a, b = (-dot(add(p, self.eye, -1), self.toward) - self.near for p in (last, point))
+                parts[-1].append(self.project(add(last, add(point, last, -1), a / (a - b))))
+                if b < 0:
+                    parts.append([])
+            if self.ahead(point):
+                parts[-1].append(self.project(point))
+        return [part for part in parts if len(part) > 1]
+
+    def project(self, point: Vector) -> Tuple[float, float]:
+        to = add(point, self.eye, -1)
+        away = max(-dot(to, self.toward), self.near * .99)
+        return self.middle[0] + self.focus * dot(to, self.right) / away, self.middle[1] - self.focus * dot(to, self.up) / away
+
+    def pixel(self, point: Vector) -> float:
+        """Millimetres in a pixel as far away as this point."""
+        return max(-dot(add(point, self.eye, -1), self.toward), 1e-6) / self.focus
+
+    def onto(self, x: float, y: float, normal: Vector, point: Vector) -> Vector:
+        """The place seen at x, y in the plane through the point."""
+        ray = unit(add(add(tuple(-t * self.focus for t in self.toward), self.right, x - self.middle[0]), self.up, self.middle[1] - y))
+        slope = dot(ray, normal)
+        if abs(slope) < 1e-4:
+            return point
+        return add(self.eye, ray, dot(add(point, self.eye, -1), normal) / slope)
+
+
 class Camera:
     """Turns around a point of the model; the model stands upright, Z up."""
     ANGLE = math.radians(28)
@@ -135,6 +194,10 @@ class Camera:
         if math.dist(moved, self.center) < 1.5 * self.radius:  # not out of sight
             self.target = moved
 
+    def look(self, width: int, height: int) -> Look:
+        axes, distance = self._axes(), self._distance(width, height)
+        return Look(add(tuple(self.target), axes[2], distance), *axes, (width / 2, height / 2), height / 2 / math.tan(self.ANGLE / 2), distance / 50)
+
     def matrices(self, width: int, height: int):
         """View and projection, column by column."""
         distance = self._distance(width, height)
@@ -143,29 +206,81 @@ class Camera:
         view = [*view[0:3], 0., *view[3:6], 0., *view[6:9], 0.,
                 *(-sum(a * t for a, t in zip(axis, self.target)) for axis in axes[:2]),
                 -sum(a * t for a, t in zip(axes[2], self.target)) - distance, 1.]
-        reach = 1.05 * (self.radius + math.dist(self.target, self.center))
+        reach = 1.35 * (self.radius + math.dist(self.target, self.center))
         near, far = max(distance - reach, distance / 200, self.radius / 1000), distance + reach
         tall = 1 / math.tan(self.ANGLE / 2)
         projection = [tall * height / width, 0, 0, 0, 0, tall, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]
         return (c_float * 16)(*view), (c_float * 16)(*projection)
 
 
+class _Sheet:
+    """Points in the memory of the graphics card, with what belongs to each."""
+
+    def __init__(self, gl: _GL, *attributes: Tuple[array, int, int]):
+        self.gl, self.vertices, self.buffers = gl, gl.new("VertexArrays"), []
+        gl.BindVertexArray(self.vertices)
+        for place, (values, count, kind) in enumerate(attributes):
+            self.buffers.append(gl.new("Buffers"))
+            gl.BindBuffer(ARRAY_BUFFER, self.buffers[-1])
+            start, length = values.buffer_info()
+            gl.BufferData(ARRAY_BUFFER, length * values.itemsize, start, STATIC_DRAW)
+            gl.EnableVertexAttribArray(place)
+            gl.VertexAttribPointer(place, count, kind, kind == UNSIGNED_BYTE, 0, None)
+        gl.BindVertexArray(0)
+        self.count = len(attributes[0][0]) // 3
+
+    def draw(self, how: int, first: int = 0, count: Optional[int] = None) -> None:
+        self.gl.BindVertexArray(self.vertices)
+        self.gl.DrawArrays(how, first, self.count if count is None else count)
+
+    def free(self) -> None:
+        self.gl.delete("Buffers", *self.buffers)
+        self.gl.delete("VertexArrays", self.vertices)
+
+
+class Lit(NamedTuple):
+    """A face to colour: some triangles of the model, or outlines in the plane of the cut."""
+    triangles: Sequence[int]
+    outlines: Sequence[Sequence[Vector]]
+    color: Tuple[float, float, float, float]
+
+
+class Hit(NamedTuple):
+    """What is seen at a pixel: a triangle of the model, or a region of the cut."""
+    triangle: Optional[int]
+    region: Optional[int]
+    x: float
+    y: float
+
+
+Loops = List[Tuple[int, int]]  # first point and count
+SHADED, PLAIN, HATCHED, NUMBERED = range(4)
+EDGE, FRAME = (.13, .15, .18, .75), (.06, .48, .45, .9)
+
+
 class Scene:
     def __init__(self, model: Model):
         self.gl = gl = _GL()
+        self.model = model
         self.camera = Camera(model.low, model.high)
         self._program = self._build()
-        self._view, self._projection, self._line = (gl.GetUniformLocation(self._program, name) for name in (b"view", b"projection", b"line"))
-        self._buffers: List[int] = []
-        self._faces = self._upload(((model.points, 3, FLOAT), (model.normals, 3, FLOAT), (model.colors, 3, UNSIGNED_BYTE)))
-        self._edges = self._upload(((model.edges, 3, FLOAT),))
-        self._counts = len(model.points) // 3, len(model.edges) // 3
+        for name in ("view", "projection", "plane", "numbers", "mode", "tint", "hatch"):
+            setattr(self, f"_{name}", gl.GetUniformLocation(self._program, name.encode()))
+        self._faces = _Sheet(gl, (model.points, 3, FLOAT), (model.normals, 3, FLOAT), (model.colors, 3, UNSIGNED_BYTE))
+        self._edges = _Sheet(gl, (model.edges, 3, FLOAT))
+        self._cut: Optional[Cut] = None
+        self._cap: Optional[_Sheet] = None  # the frame of the plane, then the outlines
+        self._regions: List[Tuple[Loops, Tuple[float, ...]]] = []
+        self._lit: Optional[_Sheet] = None
+        self._lights: List[Tuple[int, int, Loops, Tuple[float, ...]]] = []
         self._canvas: Tuple = ()
         self._size = (0, 0)
+        self._numbered: Tuple = ()  # frame and buffers with the number of what is seen at each pixel
+        self._numbered_for: Tuple = ()
 
     def _build(self) -> int:
         gl = self.gl
-        head = "#version 150\n" if gl.desktop else "#version 300 es\nprecision highp float;\n"
+        head = "#version 150\n" if gl.desktop else "#version 300 es\nprecision highp float; precision highp int;\n"
         program, state = gl.CreateProgram(), c_int()
         for kind, source in ((VERTEX_SHADER, VERTEX), (FRAGMENT_SHADER, FRAGMENT)):
             shader = gl.CreateShader(kind)
@@ -186,52 +301,71 @@ class Scene:
             raise Unavailable("the shaders do not link")
         return program
 
-    def _upload(self, attributes) -> int:
+    # --- what is shown
+    def cut(self, cut: Optional[Cut], frame: Sequence[Vector] = ()) -> None:
+        """Takes away what is above the plane, and fills what it goes through."""
+        if self._cap:
+            self._cap.free()
+        self._cut, self._cap, self._regions, self._numbered_for = cut, None, [], ()
+        if cut:
+            points = array("f", (c for p in frame for c in p))
+            for region in cut.regions:
+                self._regions.append((self._loops(points, region.outlines), tuple(c / 255 for c in region.color)))
+            self._cap = _Sheet(self.gl, (points, 3, FLOAT))
+
+    def light(self, faces: Sequence[Lit]) -> None:
+        if self._lit:
+            self._lit.free()
+        self._lit, self._lights = None, []
+        points = array("f")
+        for face in faces:
+            first = len(points) // 3
+            for triangle in face.triangles:
+                points.extend(self.model.points[triangle * 9:triangle * 9 + 9])
+            self._lights.append((first, len(points) // 3 - first, self._loops(points, face.outlines), face.color))
+        if points:
+            self._lit = _Sheet(self.gl, (points, 3, FLOAT))
+
+    @staticmethod
+    def _loops(points: array, outlines: Sequence[Sequence[Vector]]) -> Loops:
+        loops = []
+        for outline in outlines:
+            loops.append((len(points) // 3, len(outline)))
+            points.extend(c for p in outline for c in p)
+        return loops
+
+    # --- drawing
+    def _framebuffer(self, width: int, height: int, samples: int) -> Tuple[int, int, int]:
         gl = self.gl
-        vertices = gl.new("VertexArrays")
-        gl.BindVertexArray(vertices)
-        for place, (values, count, kind) in enumerate(attributes):
-            buffer = gl.new("Buffers")
-            self._buffers.append(buffer)
-            gl.BindBuffer(ARRAY_BUFFER, buffer)
-            start, length = values.buffer_info()
-            gl.BufferData(ARRAY_BUFFER, length * values.itemsize, start, STATIC_DRAW)
-            gl.EnableVertexAttribArray(place)
-            gl.VertexAttribPointer(place, count, kind, kind == UNSIGNED_BYTE, 0, None)
-        gl.BindVertexArray(0)
-        return vertices
+        frame, color, depth = gl.new("Framebuffers"), gl.new("Renderbuffers"), gl.new("Renderbuffers")
+        gl.BindFramebuffer(FRAMEBUFFER, frame)
+        for buffer, kind, place in ((color, RGBA8, COLOR_ATTACHMENT), (depth, DEPTH24_STENCIL8, DEPTH_STENCIL_ATTACHMENT)):
+            gl.BindRenderbuffer(RENDERBUFFER, buffer)
+            gl.RenderbufferStorageMultisample(RENDERBUFFER, samples, kind, width, height)
+            gl.FramebufferRenderbuffer(FRAMEBUFFER, place, RENDERBUFFER, buffer)
+        if gl.CheckFramebufferStatus(FRAMEBUFFER) != COMPLETE:
+            raise Unavailable("no framebuffer")
+        return frame, color, depth
+
+    def _drop(self, buffers: Tuple) -> None:
+        if buffers:
+            self.gl.delete("Framebuffers", buffers[0])
+            self.gl.delete("Renderbuffers", *buffers[1:])
 
     def _smooth_canvas(self, width: int, height: int) -> int:
         """A framebuffer with several samples per pixel; GTK's own has one, and edges would be jagged."""
-        gl = self.gl
         if self._size != (width, height):
-            self._drop_canvas()
-            samples = min(4, gl.number(MAX_SAMPLES))
-            frame, color, depth = gl.new("Framebuffers"), gl.new("Renderbuffers"), gl.new("Renderbuffers")
-            self._canvas, self._size = (frame, color, depth), (width, height)
-            gl.BindFramebuffer(FRAMEBUFFER, frame)
-            for buffer, kind, place in ((color, RGBA8, COLOR_ATTACHMENT), (depth, DEPTH24, DEPTH_ATTACHMENT)):
-                gl.BindRenderbuffer(RENDERBUFFER, buffer)
-                gl.RenderbufferStorageMultisample(RENDERBUFFER, samples, kind, width, height)
-                gl.FramebufferRenderbuffer(FRAMEBUFFER, place, RENDERBUFFER, buffer)
-            if gl.CheckFramebufferStatus(FRAMEBUFFER) != COMPLETE:
-                raise Unavailable("no framebuffer")
+            self._drop(self._canvas)
+            self._canvas = ()
+            self._canvas, self._size = self._framebuffer(width, height, min(4, self.gl.number(MAX_SAMPLES))), (width, height)
         return self._canvas[0]
 
-    def _drop_canvas(self) -> None:
-        if self._canvas:
-            self.gl.delete("Framebuffers", self._canvas[0])
-            self.gl.delete("Renderbuffers", *self._canvas[1:])
-        self._canvas, self._size = (), (0, 0)
-
-    def draw(self, width: int, height: int) -> None:
-        """The model on a transparent ground (premultiplied alpha)."""
-        gl, target = self.gl, self.gl.number(DRAW_BINDING)
-        gl.BindFramebuffer(FRAMEBUFFER, self._smooth_canvas(width, height))
+    def _start(self, width: int, height: int) -> None:
+        gl = self.gl
         gl.Viewport(0, 0, width, height)
         gl.DepthMask(1)
         gl.ClearColor(0, 0, 0, 0)
-        gl.Clear(COLOR_BIT | DEPTH_BIT)
+        gl.Clear(COLOR_BIT | DEPTH_BIT | STENCIL_BIT)
         gl.UseProgram(self._program)
         view, projection = self.camera.matrices(width, height)
         gl.UniformMatrix4fv(self._view, 1, 0, view)
@@ -241,43 +375,133 @@ class Scene:
         gl.Disable(BLEND)
         gl.Enable(OFFSET_FILL)  # the faces a little back, so that their edges are in front of them
         gl.PolygonOffset(1, 1)
-        gl.Uniform1f(self._line, 0)
-        gl.BindVertexArray(self._faces)
-        gl.DrawArrays(TRIANGLES, 0, self._counts[0])
-        gl.Disable(OFFSET_FILL)
+
+    def _clip(self, on: bool = True) -> None:
+        """What lies in the plane of the cut must not be clipped by it."""
+        self.gl.Uniform4f(self._plane, *((*self._cut.normal, self._cut.depth) if on and self._cut else (0, 0, 0, 1)))
+
+    def _fill(self, sheet: _Sheet, loops: Loops) -> None:
+        """An outline with holes: a point is inside when an odd number of the fans covers it."""
+        gl = self.gl
+        gl.Enable(STENCIL_TEST)
+        gl.Disable(DEPTH_TEST)
+        gl.ColorMask(0, 0, 0, 0)
+        gl.StencilFunc(ALWAYS, 0, 1)
+        gl.StencilOp(KEEP, KEEP, INVERT)
+        for loop in loops:
+            sheet.draw(FAN, *loop)
+        gl.ColorMask(1, 1, 1, 1)
+        gl.Enable(DEPTH_TEST)
+        gl.StencilFunc(NOTEQUAL, 0, 1)
+        gl.StencilOp(ZERO, ZERO, ZERO)
+        for loop in loops:
+            sheet.draw(FAN, *loop)
+        gl.Disable(STENCIL_TEST)
+
+    def draw(self, width: int, height: int) -> None:
+        """The model on a transparent ground (premultiplied alpha)."""
+        gl, target = self.gl, self.gl.number(DRAW_BINDING)
+        gl.BindFramebuffer(FRAMEBUFFER, self._smooth_canvas(width, height))
+        self._start(width, height)
+        self._clip()
+        gl.Uniform1i(self._mode, SHADED)
+        self._faces.draw(TRIANGLES)
+        if self._cap:
+            self._clip(False)
+            gl.Uniform1i(self._mode, HATCHED)
+            step = 2 ** round(math.log2(9 * self.camera.look(width, height).pixel(tuple(self.camera.target)) * max(1, height / 900)))
+            gl.Uniform4f(self._hatch, *unit(add(self._cut.right, self._cut.up, .5)), 1 / step)
+            for loops, color in self._regions:
+                gl.Uniform4f(self._tint, *color, 1)
+                self._fill(self._cap, loops)
         gl.Enable(BLEND)
         gl.BlendFunc(ONE, ONE_MINUS_ALPHA)
-        gl.Uniform1f(self._line, 1)
-        gl.BindVertexArray(self._edges)
-        gl.DrawArrays(LINES, 0, self._counts[1])
-        gl.BindVertexArray(0)
-        gl.Disable(BLEND)
-        gl.Disable(DEPTH_TEST)
-        gl.UseProgram(0)
+        gl.Uniform1i(self._mode, PLAIN)
+        for first, count, loops, color in self._lights:
+            gl.Uniform4f(self._tint, *color)
+            self._clip()
+            self._lit.draw(TRIANGLES, first, count)
+            self._clip(False)
+            self._fill(self._lit, loops)
+        gl.Disable(OFFSET_FILL)
+        gl.Uniform4f(self._tint, *EDGE)
+        self._clip()
+        self._edges.draw(LINES)
+        if self._cap:
+            self._clip(False)
+            for loops, _color in self._regions:
+                for loop in loops:
+                    self._cap.draw(LOOP, *loop)
+            gl.Uniform4f(self._tint, *FRAME)
+            self._cap.draw(LOOP, 0, 4)
+        self._finish()
         gl.BindFramebuffer(READ_BUFFER, self._canvas[0])
         gl.BindFramebuffer(DRAW_BUFFER, target)
         gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, COLOR_BIT, NEAREST)
         gl.BindFramebuffer(FRAMEBUFFER, target)
 
+    def _finish(self) -> None:
+        gl = self.gl
+        gl.BindVertexArray(0)
+        gl.Disable(OFFSET_FILL)
+        gl.Disable(BLEND)
+        gl.Disable(DEPTH_TEST)
+        gl.UseProgram(0)
+
+    def hit(self, x: float, y: float, width: int, height: int, reach: int = 6) -> Optional[Hit]:
+        """What is seen at x, y or, when nothing is, at the nearest pixel within reach."""
+        gl = self.gl
+        now = (width, height, self.camera.yaw, self.camera.pitch, self.camera.zoom, *self.camera.target)
+        if self._numbered_for[:2] != now[:2]:
+            self._drop(self._numbered)
+            self._numbered = ()
+            self._numbered = self._framebuffer(width, height, 0)
+        gl.BindFramebuffer(FRAMEBUFFER, self._numbered[0])
+        if self._numbered_for != now:
+            self._start(width, height)
+            self._clip()
+            gl.Uniform1i(self._mode, NUMBERED)
+            gl.Uniform2i(self._numbers, 1, 1)
+            self._faces.draw(TRIANGLES)
+            self._clip(False)
+            for region, (loops, _color) in enumerate(self._regions):
+                gl.Uniform2i(self._numbers, 1 + len(self.model.facets) + region, 0)
+                self._fill(self._cap, loops)
+            self._finish()
+            self._numbered_for = now
+        side = 2 * reach + 1
+        left, low = int(x) - reach, height - 1 - int(y) - reach
+        pixels = ctypes.create_string_buffer(side * side * 4)  # stays 0 beyond the border
+        gl.ReadPixels(left, low, side, side, RGBA, UNSIGNED_BYTE, pixels)
+        gl.BindFramebuffer(FRAMEBUFFER, 0)
+        seen = pixels.raw
+        near = [(math.hypot(i % side - reach, i // side - reach), i) for i in range(side * side)
+                if seen[i * 4 + 3] and 0 <= left + i % side < width and 0 <= low + i // side < height]
+        if not near:
+            return None
+        i = min(near)[1]
+        number = int.from_bytes(seen[i * 4:i * 4 + 3], "little") - 1
+        place = x + i % side - reach, y - (i // side - reach)
+        count = len(self.model.facets)
+        return Hit(number, None, *place) if number < count else Hit(None, number - count, *place)
+
     def picture(self, size: int) -> bytes:
         """Rows of premultiplied RGBA from the top, `size` pixels square."""
         gl = self.gl
-        frame, color = gl.new("Framebuffers"), gl.new("Renderbuffers")
-        gl.BindFramebuffer(FRAMEBUFFER, frame)
-        gl.BindRenderbuffer(RENDERBUFFER, color)
-        gl.RenderbufferStorageMultisample(RENDERBUFFER, 0, RGBA8, size, size)
-        gl.FramebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT, RENDERBUFFER, color)
+        buffers = self._framebuffer(size, size, 0)
         self.draw(size, size)
         pixels = ctypes.create_string_buffer(size * size * 4)
         gl.ReadPixels(0, 0, size, size, RGBA, UNSIGNED_BYTE, pixels)
         gl.BindFramebuffer(FRAMEBUFFER, 0)
-        gl.delete("Framebuffers", frame)
-        gl.delete("Renderbuffers", color)
-        row = size * 4
-        return b"".join(pixels.raw[y * row:(y + 1) * row] for y in reversed(range(size)))
+        self._drop(buffers)
+        row, rows = size * 4, pixels.raw
+        return b"".join(rows[y * row:(y + 1) * row] for y in reversed(range(size)))
 
     def free(self) -> None:
-        self._drop_canvas()
-        self.gl.delete("Buffers", *self._buffers)
-        self.gl.delete("VertexArrays", self._faces, self._edges)
+        self._drop(self._canvas)
+        self._drop(self._numbered)
+        self._canvas, self._numbered, self._size, self._numbered_for = (), (), (0, 0), ()
+        for sheet in (self._faces, self._edges, self._cap, self._lit):
+            if sheet:
+                sheet.free()
         self.gl.DeleteProgram(self._program)

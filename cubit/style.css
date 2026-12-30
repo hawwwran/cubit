@@ -63,3 +63,9 @@ flowboxchild { padding: 0; }
 .model > .stage:hover { filter: brightness(1.03); }
 .model > .file { border-radius: 0; border-width: 1px 0 0 0; }
 .hint { font-size: .85em; opacity: .65; margin: 14px; }
+.tools { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 16px; padding: 10px 12px; margin: 12px; box-shadow: 0 2px 14px alpha(black, .22); }
+.tools .linked button { padding-left: 13px; padding-right: 13px; }
+.over { margin: 12px; }
+.over button { background-color: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 6px alpha(black, .16); }
+.over button:hover { background-color: mix(@popover_bg_color, @popover_fg_color, .06); }
+.over button:checked { background-color: @accent_bg_color; color: @accent_fg_color; }

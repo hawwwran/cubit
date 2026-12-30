@@ -1,6 +1,6 @@
 project(
   'cubit',
-  version: '0.5.1',
+  version: '1.0.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.60.0',
 )

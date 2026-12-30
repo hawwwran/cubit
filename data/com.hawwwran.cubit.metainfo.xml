@@ -85,6 +85,26 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.0" date="2026-12-30T21:37:45Z">
+      <description>
+        <ul>
+          <li>Add your own STEP, STL, 3MF or OBJ models to a project and place them in the photos. A model placed in one photo appears in all the others that show the cube.</li>
+          <li>Move a model with arrows and turn it with rings that catch at right angles and every 15°.</li>
+          <li>Undo and redo in the photos with Ctrl+Z and Ctrl+Shift+Z, for models, measurements and marks.</li>
+          <li>Measure angles on photos by clicking three places.</li>
+          <li>Measure in the plane of any side of a cube, not only on the surface it stands on. A number that the photos cannot confirm is marked with ≈.</li>
+          <li>Measurements are listed beside the photo and stay with the project. They can be highlighted, hidden, removed, copied as text or sent to the agent with a message.</li>
+          <li>Each photo shows a grade from 1 to 10 for how well it can be measured, with what lowers it and how to take a better one. The agent does not measure in photos graded 3 or less.</li>
+          <li>Save a photo in full size with the models and measurements shown on it. ### Fixes</li>
+          <li>The height of something that does not stand on the same surface as the cube, such as a cabinet on the wall, is no longer far too large.</li>
+          <li>Lines drawn over a photo now follow the distortion of the lens. They were off by up to 12 pixels near the edges; measured numbers were not affected. ### Improvements</li>
+          <li>Moving, turning, measuring and marking are in one bar at the top, one on at a time, so nothing covers the model when you only look at it.</li>
+          <li>All 3MF models of the project are listed beside the photo, where each can be shown or hidden.</li>
+          <li>While Cubit works out where the photos were taken from, it shows what it is doing.</li>
+          <li>When measuring, arrows change the second photo, and you can correct a place found there without waiting before the next click.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-30T13:50:38Z">
       <description>
         <ul>

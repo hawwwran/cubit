@@ -69,6 +69,16 @@ class Projects(Scratch):
         os.symlink("/etc/passwd", p.path / "results/link")
         self.assertEqual(projects.new_files(before, p.results()), ["results/table.png", "results/table.stl"])
 
+    def test_photos_in_the_order_of_the_chat(self):
+        project = projects.Store(self.dir).create("Order")
+        for name in ("photos/a.jpg", "photos/b.jpg", "photos/c.jpg", "results/p.png", "results/m.3mf"):
+            (project.path / name).write_bytes(b"x")
+        project.append({"role": "user", "text": "", "photos": ["photos/c.jpg", "photos/gone.jpg"]})
+        project.append({"role": "assistant", "blocks": [], "files": ["results/p.png", "results/m.3mf"]})
+        project.append({"role": "user", "text": "", "photos": ["photos/a.jpg", "photos/c.jpg"]})
+        self.assertEqual(project.photos(), ["photos/c.jpg", "photos/a.jpg", "photos/b.jpg"])
+        self.assertEqual(project.pictures(), ["results/p.png"])
+
     def test_dropped_files(self):
         (self.dir / "a.JPG").touch()
         (self.dir / "b.txt").touch()

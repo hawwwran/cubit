@@ -64,6 +64,7 @@ CS = {
     "Try again": "Zkusit znovu", "Cubit was closed before the work was finished": "Cubit se zavřel dřív, než byla práce hotová",
     # results
     "Save a copy": "Uložit kopii", "Open": "Otevřít", "Click to enlarge": "Kliknutím zvětšíš", "Saved as {name}": "Uloženo jako {name}",
+    "Previous": "Předchozí", "Next": "Další", "This picture cannot be shown": "Tenhle obrázek nejde zobrazit",
     "Measure": "Měřit", "Cut": "Řez", "Sizes, distances and angles (M)": "Rozměry, vzdálenosti a úhly (M)", "See inside (C)": "Podívat se dovnitř (C)", "Reading the shapes": "Rozpoznávám tvary",
     "Point at an edge, a face or a round part": "Ukaž na hranu, plochu nebo kulatou část",
     "Click it, then another one for the distance between them": "Klikni na ni a pak na další, změří se vzdálenost mezi nimi",

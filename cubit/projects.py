@@ -101,6 +101,22 @@ class Project:
         shutil.copyfile(source, folder / name)
         return f"photos/{name}"
 
+    def _told(self, key: str) -> List[str]:
+        """Files the messages speak of that are still there, each once, in the order of the chat."""
+        names = dict.fromkeys(name for message in self.messages() for name in message.get(key) or ())
+        return [name for name in names if (self.path / name).is_file()]
+
+    def photos(self) -> List[str]:
+        """The photos in the order they were sent, then those that were not."""
+        sent = self._told("photos")
+        folder = self.path / "photos"
+        there = sorted(p.name for p in folder.iterdir() if p.suffix.lower() in PHOTO_TYPES) if folder.is_dir() else []
+        return sent + [f"photos/{name}" for name in there if f"photos/{name}" not in sent]
+
+    def pictures(self) -> List[str]:
+        """The pictures among the results."""
+        return [name for name in self._told("files") if Path(name).suffix.lower() in IMAGE_TYPES]
+
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()
         if self.path.resolve() in target.parents:

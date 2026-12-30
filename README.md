@@ -18,6 +18,7 @@ computer does the work, asks when something is unclear, and sends back pictures 
   (DXF) as cards with a save button.
 - **3MF models in 3D:** shown with a picture in their colours; a click opens them over the whole
   window, to turn, move and zoom.
+- **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,
   area or diameter, and click two for the distance or angle between them. A cut shows the inside
   of the model, and what it cuts through can be measured too.
@@ -93,6 +94,7 @@ someone who sets out to break it.
 | `mesh.py`, `scene.py`, `viewer.py` | 3MF models: reading them, drawing them with OpenGL, the card and the page that show them |
 | `shapes.py`, `picking.py` | The edges, faces and round parts of a model, its cuts, distances; what the pointer is at |
 | `tools3d.py`, `marks.py` | The measuring and cutting tools of the viewer, and what they draw over the model |
+| `gallery.py` | photos over the whole window |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |
 

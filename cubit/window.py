@@ -12,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from . import agents, detect, settings as settings_store, toolbox
 from .chat import ChatView, day
 from .composer import Composer
+from .gallery import GalleryPage
 from .i18n import _
 from .preferences import Preferences
 from .projects import Project, Store, split_question
@@ -155,7 +156,7 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(self.banner)
 
         self.composer = Composer()
-        self.chat = ChatView(self.composer.set_words, self.show_setup)
+        self.chat = ChatView(self.composer.set_words, self.show_setup, self.look_at)
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda *_a: self.current and self.current.stop())
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -302,6 +303,13 @@ class Window(Adw.ApplicationWindow):
             shutil.rmtree(project.path, ignore_errors=True)
         dialog.connect("response", answered)
         dialog.present(self)
+
+    def look_at(self, path: Path) -> None:
+        """A photo among the others of the project, a picture among the other results."""
+        if self.views.get_visible_page() is self.main:  # not the second half of a double click
+            project = self.current.project
+            among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
+            self.views.push(GalleryPage(among if path in among else [path], path))
 
     # --- talking
     def _send(self, _composer, text: str, photos: list) -> None:

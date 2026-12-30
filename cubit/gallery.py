@@ -1,0 +1,261 @@
+"""Photos over the whole window: one at a time, with the rest of them in a strip below."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
+
+from .i18n import _
+from .widgets import load_texture, open_file, save_copy
+
+SOON, WHOLE = 1600, None  # pixels: shown first, and once there is a reason to look closer
+
+
+class Canvas(Gtk.Widget):
+    """A picture that can be zoomed at the pointer and moved."""
+    __gsignals__ = {"moved": (GObject.SignalFlags.RUN_FIRST, None, ())}  # the picture is elsewhere in the widget
+    MOST = 24.
+
+    def __init__(self):
+        super().__init__(hexpand=True, vexpand=True, focusable=True, overflow=Gtk.Overflow.HIDDEN)
+        self.texture: Optional[Gdk.Texture] = None
+        self.zoom, self._middle = 1., (.5, .5)  # 1 = all of it; the place of the picture in the middle
+        self._pointer = (0., 0.)
+        self._last, self._pinched = (0., 0.), 1.
+        drag = Gtk.GestureDrag(button=0)
+        drag.connect("drag-begin", self._drag_begin)
+        drag.connect("drag-update", self._drag)
+        self.add_controller(drag)
+        click = Gtk.GestureClick()
+        click.connect("pressed", self._pressed)
+        self.add_controller(click)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _c, x, y: setattr(self, "_pointer", (x, y)))
+        self.add_controller(motion)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        scroll.connect("scroll", self._scroll)
+        self.add_controller(scroll)
+        pinch = Gtk.GestureZoom()
+        pinch.connect("begin", lambda *_a: setattr(self, "_pinched", 1.))
+        pinch.connect("scale-changed", self._pinch)
+        self.add_controller(pinch)
+        drag.group(click)
+        drag.group(pinch)
+
+    def show(self, texture: Optional[Gdk.Texture], keep_view: bool = False) -> None:
+        self.texture = texture
+        if not keep_view:
+            self.zoom, self._middle = 1., (.5, .5)
+        self._changed()
+
+    def frame(self) -> Optional[Tuple[float, float, float, float]]:
+        """Where the whole picture lies: x, y, width, height."""
+        width, height = self.get_width(), self.get_height()
+        if not self.texture or not width or not height:
+            return None
+        w, h = self.texture.get_width(), self.texture.get_height()
+        scale = min(width / w, height / h) * self.zoom
+        w, h = w * scale, h * scale
+        # No further than its edge, and in the middle when there is room around it.
+        x, y = (((all_ - size) / 2) if size <= all_ else min(0., max(all_ - size, all_ / 2 - at * size))
+                for all_, size, at in ((width, w, self._middle[0]), (height, h, self._middle[1])))
+        return x, y, w, h
+
+    def closer(self, times: float, at: Optional[Tuple[float, float]] = None) -> None:
+        """What is seen at the place `at` stays there."""
+        before = self.frame()
+        if not before:
+            return
+        width, height = self.get_width(), self.get_height()
+        px, py = at or (width / 2, height / 2)
+        x, y, w, h = before
+        times = max(1., min(self.MOST, self.zoom * times)) / self.zoom
+        self.zoom *= times
+        self._middle = tuple((p - o) / size + (all_ / 2 - p) / (size * times) for p, o, size, all_ in ((px, x, w, width), (py, y, h, height)))
+        self._changed()
+
+    def reset(self) -> None:
+        self.zoom, self._middle = 1., (.5, .5)
+        self._changed()
+
+    def _changed(self) -> None:
+        self.set_cursor(Gdk.Cursor.new_from_name("grab" if self.zoom > 1 else "default"))
+        self.queue_draw()
+        self.emit("moved")
+
+    def do_size_allocate(self, _width, _height, _baseline) -> None:
+        GLib.idle_add(lambda: self.emit("moved") and False)  # not while GTK is still laying out
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        frame = self.frame()
+        if frame:
+            snapshot.append_scaled_texture(self.texture, Gsk.ScalingFilter.TRILINEAR if frame[2] < self.texture.get_width() else Gsk.ScalingFilter.LINEAR,
+                                           Graphene.Rect().init(*frame))
+
+    # --- the pointer
+    def _drag_begin(self, gesture, _x: float, _y: float) -> None:
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)  # or a finger would swipe the page away
+        self._last = (0., 0.)
+        self.grab_focus()
+
+    def _drag(self, _gesture, x: float, y: float) -> None:
+        dx, dy = x - self._last[0], y - self._last[1]
+        self._last = (x, y)
+        frame = self.frame()
+        if frame and self.zoom > 1:
+            left, top, w, h = frame
+            # From where it really is, so that nothing is saved up beyond its edge.
+            self._middle = (self.get_width() / 2 - left - dx) / w, (self.get_height() / 2 - top - dy) / h
+            self._changed()
+
+    def _pressed(self, _gesture, count: int, x: float, y: float) -> None:
+        if count == 2:
+            self.reset() if self.zoom > 1 else self.closer(4, (x, y))
+
+    def _scroll(self, controller, _dx: float, dy: float) -> bool:
+        self.closer(2.718 ** (-dy * (.2 if controller.get_unit() == Gdk.ScrollUnit.WHEEL else .015)), self._pointer)
+        return True
+
+    def _pinch(self, gesture, scale: float) -> None:
+        found, x, y = gesture.get_bounding_box_center()
+        self.closer(scale / self._pinched, (x, y) if found else None)
+        self._pinched = scale
+
+
+class GalleryPage(Adw.NavigationPage):
+    def __init__(self, photos: List[Path], first: Path):
+        super().__init__(title=first.name)
+        self.photos, self.index = photos, photos.index(first)
+        self._closed = self._whole = False
+        header = Adw.HeaderBar()
+        self.title = Adw.WindowTitle()
+        header.set_title_widget(self.title)
+        for icon, tip, action in (("document-save-symbolic", _("Save a copy"), save_copy),
+                                  ("adw-external-link-symbolic", _("Open in another application"), open_file)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip, focus_on_click=False)
+            button.connect("clicked", lambda b, a=action: a(b, self.photo))
+            header.pack_end(button)
+
+        self.canvas = Canvas()
+        self.canvas.connect("moved", self._moved)
+        self.stage = Gtk.Overlay(child=self.canvas, css_classes=["gallery"])
+        self.trouble = Gtk.Label(label=_("This picture cannot be shown"), visible=False, can_target=False)
+        self.stage.add_overlay(self.trouble)
+        self.ways = []
+        for icon, tip, step, side in (("go-previous-symbolic", _("Previous"), -1, Gtk.Align.START), ("go-next-symbolic", _("Next"), 1, Gtk.Align.END)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["osd", "circular", "way"], halign=side, valign=Gtk.Align.CENTER,
+                                focus_on_click=False, visible=len(photos) > 1)
+            button.connect("clicked", lambda _b, s=step: self.go(self.index + s))
+            self.stage.add_overlay(button)
+            self.ways.append(button)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.append(self.stage)
+        content.append(self._strip())
+        view = Adw.ToolbarView(content=content)
+        view.add_top_bar(header)
+        self.set_child(view)
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._key)
+        self.add_controller(keys)
+        self.connect("shown", lambda *_a: self.canvas.grab_focus())
+        self.connect("hidden", self._hidden)
+        self.go(self.index)
+
+    @property
+    def photo(self) -> Path:
+        return self.photos[self.index]
+
+    def _strip(self) -> Gtk.Widget:
+        self.strip = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
+        for index, path in enumerate(self.photos):
+            self.strip.append(self._thumbnail(index, path))
+        self.scroll = Gtk.ScrolledWindow(child=self.strip, vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                         visible=len(self.photos) > 1, css_classes=["strip"])
+        return self.scroll
+
+    def _thumbnail(self, index: int, path: Path) -> Gtk.Widget:
+        picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
+        frame = Gtk.Overlay(child=Gtk.Box(width_request=72, height_request=54))
+        frame.add_overlay(picture)  # there it takes the size of the box, not of the photo
+        button = Gtk.Button(child=frame, tooltip_text=path.name, css_classes=["flat", "thumb"], overflow=Gtk.Overflow.HIDDEN, focus_on_click=False)
+        button.connect("clicked", lambda *_a: self.go(index))
+
+        def loaded(texture):
+            if texture:
+                picture.set_paintable(texture)
+            else:
+                frame.add_overlay(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=24))
+        load_texture(path, 160, loaded)
+        return button
+
+    # --- which one
+    def go(self, index: int) -> None:
+        if not 0 <= index < len(self.photos):
+            return
+        self.index, self._whole = index, False
+        path = self.photo
+        self.title.set_title(path.name)
+        self.title.set_subtitle(f"{index + 1} / {len(self.photos)}" if len(self.photos) > 1 else "")
+        for button, more in zip(self.ways, (index > 0, index < len(self.photos) - 1)):
+            button.set_sensitive(more)
+        self.trouble.set_visible(False)
+        self.canvas.show(None)
+        for i, thumb in enumerate(self.strip):
+            (thumb.add_css_class if i == index else thumb.remove_css_class)("shown")
+            if i == index:
+                GLib.idle_add(self._reveal, thumb)
+        self._load(path, SOON)
+
+    def _load(self, path: Path, size: Optional[int]) -> None:
+        def loaded(texture):
+            if self._closed or path != self.photo or size == SOON and self._whole:
+                return
+            shown = self.canvas.texture
+            if shown and texture and texture.get_width() <= shown.get_width():
+                return  # a drawing, sharper as it was scaled
+            if texture:
+                self.canvas.show(texture, keep_view=shown is not None)
+            elif size == SOON:
+                self.trouble.set_visible(True)
+        load_texture(path, size, loaded)
+
+    def _moved(self, *_args) -> None:
+        if self.canvas.zoom > 1 and self.canvas.texture and not self._whole:
+            self._whole = True
+            self._load(self.photo, WHOLE)
+
+    def _reveal(self, thumb: Gtk.Widget) -> bool:
+        found, bounds = thumb.compute_bounds(self.strip)
+        if found and not self._closed:
+            adjustment = self.scroll.get_hadjustment()
+            adjustment.set_value(bounds.get_x() + bounds.get_width() / 2 - adjustment.get_page_size() / 2)
+        return False
+
+    def _hidden(self, *_args) -> None:
+        self._closed = True
+        self.canvas.show(None)
+
+    def close(self) -> None:
+        views = self.get_ancestor(Adw.NavigationView)
+        if views and views.get_visible_page() is self:
+            views.pop()
+
+    def _key(self, _controller, key: int, _code, state) -> bool:
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+            return False
+        name = Gdk.keyval_name(key) or ""
+        if isinstance(self.get_root().get_focus(), Gtk.Range) and name in ("Left", "Right", "Home", "End"):
+            return False
+        action = {
+            "Left": lambda: self.go(self.index - 1), "Right": lambda: self.go(self.index + 1),
+            "Home": lambda: self.go(0), "End": lambda: self.go(len(self.photos) - 1), "Escape": self.close,
+            "plus": lambda: self.canvas.closer(1.3), "equal": lambda: self.canvas.closer(1.3), "KP_Add": lambda: self.canvas.closer(1.3),
+            "minus": lambda: self.canvas.closer(1 / 1.3), "KP_Subtract": lambda: self.canvas.closer(1 / 1.3),
+            "0": self.canvas.reset, "KP_0": self.canvas.reset,
+        }.get(name)
+        if action:
+            action()
+        return bool(action)

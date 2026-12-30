@@ -38,11 +38,12 @@ def human_size(size: int) -> str:
     return f"{size:.1f} GB"
 
 
-def load_texture(path: Path, size: int, done: Callable[[Optional[Gdk.Texture]], None]) -> None:
-    """Loads a picture scaled to `size` off the main thread; done(None) when it cannot be shown."""
+def load_texture(path: Path, size: Optional[int], done: Callable[[Optional[Gdk.Texture]], None]) -> None:
+    """Loads a picture scaled to `size`, or as it is, off the main thread; done(None) when it cannot be shown."""
     def work():
         try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True).apply_embedded_orientation()
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True) if size else GdkPixbuf.Pixbuf.new_from_file(str(path))
+            pixbuf = pixbuf.apply_embedded_orientation()
         except GLib.Error:
             pixbuf = None
 
@@ -60,7 +61,7 @@ def clear(box: Gtk.Widget) -> None:
 class Photo(Gtk.Overlay):
     """A square thumbnail, with what the cube detector found once it is known."""
 
-    def __init__(self, path: Path, size: int = 96, on_remove: Optional[Callable] = None):
+    def __init__(self, path: Path, size: int = 96, on_remove: Optional[Callable] = None, on_open: Optional[Callable] = None):
         super().__init__(css_classes=["photo"], overflow=Gtk.Overflow.HIDDEN, width_request=size, height_request=size,
                          tooltip_text=path.name)
         self.path = path
@@ -73,9 +74,9 @@ class Photo(Gtk.Overlay):
                                 valign=Gtk.Align.START, tooltip_text=_("Remove"))
             button.connect("clicked", lambda *_a: on_remove(self))
             self.add_overlay(button)
-        else:
+        if on_open:
             click = Gtk.GestureClick()
-            click.connect("released", lambda *_a: view_picture(self, path))
+            click.connect("released", lambda *_a: on_open(path))
             self.add_controller(click)
             self.set_cursor(Gdk.Cursor.new_from_name("pointer"))
 
@@ -95,21 +96,6 @@ class Photo(Gtk.Overlay):
         self.badge.set_css_classes(["badge", "found" if cubes else "none"])
         self.set_tooltip_text(self.path.name if cubes else
                               _("No cube was found in this photo. It can only be used for looking, not for measuring."))
-
-
-def view_picture(widget: Gtk.Widget, path: Path) -> None:
-    picture = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True)
-    load_texture(path, 2200, lambda texture: texture and picture.set_paintable(texture))
-    view = Adw.ToolbarView(content=picture)
-    header = Adw.HeaderBar()
-    save = Gtk.Button(icon_name="folder-download-symbolic", tooltip_text=_("Save a copy"))
-    save.connect("clicked", lambda button: save_copy(button, path))
-    header.pack_start(save)
-    view.add_top_bar(header)
-    root = widget.get_root()
-    dialog = Adw.Dialog(title=path.name, child=view, content_width=max(480, int(root.get_width() * .86)),
-                        content_height=max(400, int(root.get_height() * .9)))
-    dialog.present(widget)
 
 
 def toast(widget: Gtk.Widget, text: str) -> None:
@@ -240,10 +226,10 @@ def hug(child: Gtk.Widget, end: bool = False) -> Gtk.Widget:
 class Preview(Gtk.Button):
     """A picture among the results, as wide as it needs to be; a click enlarges it."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, on_open: Callable[[Path], None]):
         super().__init__(css_classes=["preview", "flat"], halign=Gtk.Align.START, overflow=Gtk.Overflow.HIDDEN,
                          tooltip_text=_("Click to enlarge"))
-        self.connect("clicked", lambda *_a: view_picture(self, path))
+        self.connect("clicked", lambda *_a: on_open(path))
 
         def loaded(texture):
             if texture:

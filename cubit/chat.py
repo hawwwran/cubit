@@ -42,13 +42,13 @@ def clock(stamp: float) -> str:
 
 
 class UserMessage(Gtk.Box):
-    def __init__(self, message: Dict, folder: Path):
+    def __init__(self, message: Dict, folder: Path, on_look: Callable[[Path], None]):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=56)
         photos = message.get("photos") or []
         if photos:
             grid = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
             for relative in photos:
-                photo = Photo(folder / relative, PhotoGrid.LEAST)
+                photo = Photo(folder / relative, PhotoGrid.LEAST, on_open=on_look)
                 detect.cubes_in(folder / relative, photo.set_cubes)
                 grid.append(photo)
             self.append(grid)
@@ -146,7 +146,7 @@ class Answer(Gtk.Box):
             if not path.exists():
                 continue
             if path.suffix.lower() in IMAGE_TYPES:
-                pictures.append(Preview(path))
+                pictures.append(Preview(path, self.chat.on_look))
             elif path.suffix.lower() in VIEWED:
                 pictures.append(ModelCard(path))
             else:
@@ -217,10 +217,11 @@ class Answer(Gtk.Box):
 
 
 class ChatView(Gtk.Stack):
-    def __init__(self, on_words: Callable[[str], None], on_setup: Callable):
-        """`on_words` puts words the user picked in the chat into the message being written."""
+    def __init__(self, on_words: Callable[[str], None], on_setup: Callable, on_look: Callable[[Path], None]):
+        """`on_words` puts words the user picked in the chat into the message being written,
+        `on_look` shows a photo or picture large."""
         super().__init__(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE)
-        self.on_words, self.on_setup = on_words, on_setup
+        self.on_words, self.on_setup, self.on_look = on_words, on_setup, on_look
         self.session: Optional[Session] = None
         self._handlers: list = []
         self._live: Optional[Answer] = None
@@ -299,7 +300,7 @@ class ChatView(Gtk.Stack):
             self._day = name
             self.column.append(Gtk.Label(label=name, halign=Gtk.Align.CENTER, css_classes=["day"]))
         if message["role"] == "user":
-            self.column.append(UserMessage(message, folder))
+            self.column.append(UserMessage(message, folder, self.on_look))
             return
         answer = self._last = Answer(message, folder, self)
         self.column.append(answer)

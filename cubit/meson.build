@@ -10,6 +10,7 @@ python.install_sources(
     'codex.py',
     'composer.py',
     'detect.py',
+    'gallery.py',
     'host.py',
     'i18n.py',
     'marks.py',

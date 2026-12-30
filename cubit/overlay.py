@@ -1,112 +1,90 @@
-"""The gallery's tool that draws a model over the photos, where the real object stands."""
+"""The gallery's tool for the models over the photos: which are shown, and moving and turning the
+one that is chosen. What is known of each model is in standing.py."""
 
 from __future__ import annotations
 
+import math
 import threading
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional, Tuple, Union
 
-from gi.repository import GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
-from . import mesh
-from .gallery import Tool
+from .gallery import Tool, mode
+from .handles import ArrowsDrawn, RingsDrawn
 from .i18n import _, number
+from .importing import add_model
 from .marks import Mark, Marks
-from .placing import Placement, Shot, Spot, Stand, View, beside, grid, placement
-from .projects import Project
+from .modellist import Listed, ModelList
+from .moving import Arrows, Slide
+from .placing import Shot, Spot, View, grid
+from .projects import ADDED_TYPES, Project, photo_paths
 from .scene import Look
-from .sceneview import SceneView
-from .widgets import choose_photos, in_background, toast
+from .shapes import Line, Vector
+from .standing import Standing
+from .turning import Twist, ring_at, rings
+from .widgets import choose_models, choose_photos, toast
 from .zero import Surface, Zero, labelled
 
 
-class ModelLayer(SceneView):
-    """The model as the camera of the photo saw it. Lies exactly over the photo's canvas."""
-
-    def __init__(self, model: mesh.Model, on_failure: Callable[[], None]):
-        super().__init__(model, on_failure, can_target=False, visible=False)
-        self.view: Optional[View] = None
-        self.outlined = False
-        self._contour_from = None
-
-    def prepare(self) -> None:
-        self._contour_from = None
-
-    def see(self, view: Optional[View], outlined: bool) -> None:
-        self.view, self.outlined = view, outlined
-        self.set_visible(view is not None)
-        self.queue_render()
-
-    def paint(self, width: int, height: int) -> None:
-        if not self.view:
-            return
-        self.scene.camera = _InWidget(self.view, self.get_width(), self.get_height())
-        if not self.outlined:
-            self.scene.draw(width, height)
-            return
-        eye = self.view.camera.eye
-        if eye != self._contour_from:
-            self.scene.contour(eye)
-            self._contour_from = eye
-        self.scene.outline(width, height, self.get_scale_factor())
-
-
-class _InWidget:
-    """The scene asks for a size in pixels of the screen; the view knows the photo's place in those of the widget."""
-
-    def __init__(self, view: View, width: int, height: int):
-        self.view, self.bend, self.size = view, view.bend, (width, height)
-
-    def matrices(self, _width: int, _height: int):
-        return self.view.matrices(*self.size)
-
-
 class ModelTool(Tool):
-    """The model is where the agent found it or, in a photo it knows nothing of, where the user puts it."""
+    always = True  # a click on a model chooses it
 
-    def __init__(self, project: Project, path: Path, zero: Zero, on_ask: Callable[[Path, str], None]):
-        """`on_ask` has the agent find where the model stands, in one photo when there is a name."""
-        super().__init__("cubit-model-symbolic", _("Model"), _("The model over the photo (Space)"))
-        self.project, self.path, self.zero, self.on_ask = project, path, zero, on_ask
+    def __init__(self, project: Project, zero: Zero, on_ask: Callable[[Path, str], None], path: Optional[Path] = None):
+        """`on_ask` has the agent find where the model stands, in one photo when there is a name.
+        `path` is the model to begin with."""
+        super().__init__(mode("cubit-move-symbolic", _("Move"), _("Arrows that move the chosen model (G)")),
+                         mode("object-rotate-right-symbolic", _("Rotate"), _("Rings that turn and tilt the chosen model (R). They catch at right angles and every 15°; with Shift they do not.")))
+        self.moving, self.turning = self.buttons
+        self.project, self.zero, self.on_ask = project, zero, on_ask
         zero.changed.append(self.refresh)
-        self.found: Optional[Placement] = None
-        self.stands: Dict[str, Stand] = {photo: stand for photo, values in project.stands(path.name).items() if (stand := Stand.read(values))}
-        self.layer: Optional[ModelLayer] = None
-        self.surface, self.marks = Surface(), Marks()
+        zero.joined.append(self._joined)
+        self.models: List[Standing] = []
+        self.chosen: Optional[Standing] = None  # always one that is shown
+        self._begin = path
+        self._pointed: Optional[Path] = None  # its row is under the pointer
+        self._fresh: Optional[Path] = None  # was added a moment ago, and is to be put into the photo
+        self._adding, self._silent = 0, False
+        self._hid: Tuple[List[Path], Optional[Path]] = [], None  # by Space: those that were shown, and the chosen one
+        self.surface, self.marks, self.arrows, self.rings = Surface(), Marks(), ArrowsDrawn(), RingsDrawn()
+        self.under = Gtk.Overlay(child=self.surface, can_target=False)  # the models are above the surface
+        self._order: List[Standing] = []  # of the layers, the furthest first
+        self._hot = None  # the ring or the arrow under the pointer
+        self._pulled: Union[Twist, Slide, None] = None
         self._held: Optional[Spot] = None  # where the middle of the base was in the photo
-        self._loading, self._trouble, self._silent, self._unsaved = True, "", False, 0
-        self.button.set_active(True)
-        self.row.set_spacing(8)
+        self._began = (0., 0.)
         for widget in (self._words(), self._look_row(), self._stand_row()):
             self.row.append(widget)
-        another = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=_("Try the model in another photo"), focus_on_click=False)
-        another.connect("clicked", lambda *_a: choose_photos(self.page, self._add))
-        self.extra = [another]
-        in_background(lambda: (mesh.load(path), placement(project.path, path)), self._loaded)
+        self.list = ModelList(self._eye, self._pick, self._ask_delete, self._point, lambda: choose_models(self.page, self.dropped))
+        self.aside = self.list
+        self.another = Gtk.Button(icon_name="insert-image-symbolic", tooltip_text=_("Add another photo"), css_classes=["flat"], focus_on_click=False)
+        self.another.connect("clicked", lambda *_a: choose_photos(self.page, self.dropped))
+        self.extra = [self.another]
+        self.offer()
+        shown = project.shown()
+        for model in self.models:
+            model.visible = model.path == path or self._name(model.path) in shown
+        self.chosen = self._of(path)
 
+    # --- the row at the top
     def _words(self) -> Gtk.Widget:
-        self.words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.said = Gtk.Label(xalign=0, wrap=True)
-        self.offers = Gtk.Box(spacing=8)
-        self.ask = Gtk.Button(label=_("Find its place"), css_classes=["suggested-action"], focus_on_click=False,
+        words = Gtk.Box(spacing=8, hexpand=True)
+        self.said = Gtk.Label(xalign=0, wrap=True, hexpand=True, valign=Gtk.Align.CENTER)
+        self.ask = Gtk.Button(label=_("Find its place"), focus_on_click=False, valign=Gtk.Align.CENTER,
                               tooltip_text=_("The agent works it out from what it measured"))
-        self.ask.connect("clicked", lambda *_a: self.on_ask(self.path, self.page.photo.name if self.found else ""))
-        self.put = Gtk.Button(label=_("Try it here"), focus_on_click=False, tooltip_text=_("Puts the model on the surface the cube stands on; then drag it"))
+        self.ask.connect("clicked", lambda *_a: self.on_ask(self.chosen.path, self.page.photo.name if self.chosen.found else ""))
+        self.put = Gtk.Button(label=_("Try it here"), focus_on_click=False, valign=Gtk.Align.CENTER, tooltip_text=_("Puts the model on the surface the cube stands on; then drag it"))
         self.put.connect("clicked", lambda *_a: self._put())
-        self.offers.append(self.ask)
-        self.offers.append(self.put)
-        self.words.append(self.said)
-        self.words.append(self.offers)
-        return self.words
+        for widget in (self.said, self.put, self.ask):
+            words.append(widget)
+        return words
 
     def _look_row(self) -> Gtk.Widget:
         self.outline = Gtk.ToggleButton(label=_("Outline"), tooltip_text=_("Only the edges of the model (O)"), focus_on_click=False, valign=Gtk.Align.CENTER)
-        self.outline.connect("toggled", lambda *_a: self.refresh())
+        self.outline.connect("toggled", self._set_look)
         self.opacity = self._slider(_("Opacity"), Gtk.Adjustment(value=60, lower=0, upper=100, step_increment=5, page_increment=20))
-        self.opacity.connect("value-changed", lambda *_a: self.refresh())
-        self.look_row = Gtk.Box(spacing=8)
-        for widget in (Gtk.Label(label=_("Opacity"), css_classes=["dim-label"]), self.opacity, self.outline):
-            self.look_row.append(widget)
+        self.opacity.connect("value-changed", self._set_look)
+        self.look_row = self._line(_("Opacity"), self.opacity, self.outline)
         return self.look_row
 
     def _stand_row(self) -> Gtk.Widget:
@@ -115,64 +93,140 @@ class ModelTool(Tool):
                                    valign=Gtk.Align.CENTER, tooltip_text=_("How high above 0, the bottom of the marked cube (mm)"))
         for widget in (self.turn, self.lift):
             widget.connect("value-changed", self._set)
-        away = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=_("Take the model away"), css_classes=["flat"], focus_on_click=False, valign=Gtk.Align.CENTER)
-        away.connect("clicked", lambda *_a: self._stand(None))
-        away.set_halign(Gtk.Align.END)
-        away.set_hexpand(True)
-        self.stand_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        for name, *widgets in ((_("Turn"), self.turn), (_("Lift"), self.lift, away)):
-            line = Gtk.Box(spacing=8)
-            for widget in (Gtk.Label(label=name, css_classes=["dim-label"]), *widgets):
-                line.append(widget)
-            self.stand_row.append(line)
+        self.own = Gtk.CheckButton(label=_("Only here"), focus_on_click=False, valign=Gtk.Align.CENTER,
+                                   tooltip_text=_("The model stands elsewhere in this photo than in the others"))
+        self.own.connect("toggled", self._set_own)
+        self.again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Put it back beside the cube, upright"), css_classes=["flat"], focus_on_click=False, valign=Gtk.Align.CENTER)
+        self.again.connect("clicked", lambda *_a: self._put())
+        self.turn_line, self.lift_line = self._line(_("Turn"), self.turn), self._line(_("Lift"), self.lift)
+        self.stand_row = Gtk.Box(spacing=12)
+        for widget in (self.turn_line, self.lift_line, self.own, self.again):
+            self.stand_row.append(widget)
         return self.stand_row
 
     @staticmethod
+    def _line(name: str, *widgets: Gtk.Widget) -> Gtk.Widget:
+        line = Gtk.Box(spacing=8)
+        for widget in (Gtk.Label(label=name, css_classes=["dim-label"]), *widgets):
+            line.append(widget)
+        return line
+
+    @staticmethod
     def _slider(name: str, adjustment: Gtk.Adjustment) -> Gtk.Scale:
-        slider = Gtk.Scale(adjustment=adjustment, draw_value=False, hexpand=True, focus_on_click=False, tooltip_text=name)
+        slider = Gtk.Scale(adjustment=adjustment, draw_value=False, width_request=130, focus_on_click=False, tooltip_text=name)
         slider.update_property([Gtk.AccessibleProperty.LABEL], [name])
         return slider
 
-    # --- what the photos are
-    def _name(self, photo: Path) -> str:
-        return str(photo.relative_to(self.project.path)) if self.project.path in photo.parents else ""
+    # --- which models
+    def _name(self, path: Path) -> str:
+        return str(path.relative_to(self.project.path)) if self.project.path in path.parents else ""
 
-    def known(self, photo: Path) -> bool:
-        return bool(self.found) and self._name(photo) in self.found.cameras
-
-    @property
-    def _here(self) -> str:
-        return self._name(self.page.photo)
+    def _of(self, path: Optional[Path]) -> Optional[Standing]:
+        return next((model for model in self.models if model.path == path), None)
 
     @property
-    def _shot(self) -> Optional[Shot]:
-        return self.zero.shot(self.page.photo)
+    def visible(self) -> List[Standing]:
+        return [model for model in self.models if model.visible]
 
-    @property
-    def standing(self) -> Optional[Stand]:
-        """Where the user put it in this photo."""
-        shot = self._shot
-        return self.stands.get(self._here) if shot and shot.camera and not self.known(self.page.photo) else None
-
-    def _loaded(self, result) -> None:
-        if not self.page:
-            return
-        self._loading = False
-        if result:
-            model, self.found = result
-            self.layer = ModelLayer(model, self._failed)
-            under = Gtk.Overlay(child=self.surface, can_target=False)
-            under.add_overlay(self.layer)
-            self.page.add_layer(under, lowest=True)
-            self.page.add_layer(self.marks)
-            shown = lambda p: self.known(p) or self._name(p) in self.stands  # noqa: E731
-            if not shown(self.page.photo):
-                self.page.go_to(next(filter(shown, self.page.photos), self.page.photo))
-        else:
-            self._trouble = _("This model cannot be read")
+    def offer(self) -> None:
+        """The models that there are now; the agent may have made or changed some."""
+        paths = [self.project.path / name for name in self.project.models()]
+        if self.page:
+            self.page.note()
+        for model in [model for model in self.models if model.path not in paths]:
+            model.forget()
+            self.models.remove(model)
+            if model is self.chosen:
+                self.chosen = self._pulled = None
+        self.models = [self._of(path) or Standing(self.project, self.zero, path, lambda p=path: self._loaded(p)) for path in paths]
+        if self.page:
+            self.page.accept(self)
         self.refresh()
 
-    def _add(self, paths: List[Path]) -> None:
+    def _loaded(self, path: Path) -> None:
+        model = self._of(path)
+        if not self.page or not model:
+            return
+        if path == self._begin and model.ready:
+            self._begin = None
+            if not model.anywhere(self.page.photo):
+                self.page.go_to(next(filter(model.anywhere, self.page.photos), self.page.photo))
+        self.refresh()
+
+    def _show(self, model: Standing, visible: bool) -> None:
+        model.visible = visible
+        if not visible and model is self.chosen:
+            self.chosen = self._pulled = None
+        self.project.keep_shown([self._name(shown.path) for shown in self.visible])
+
+    def choose(self, model: Optional[Standing]) -> None:
+        if model and not model.visible:
+            self._show(model, True)
+        self.chosen, self._hot, self._pulled = model, None, None
+        self.refresh()
+
+    def _eye(self, path: Path) -> None:
+        model = self._of(path)
+        self._show(model, not model.visible)
+        self.refresh()
+
+    def _pick(self, path: Path) -> None:
+        model = self._of(path)
+        self.choose(None if model is self.chosen else model)
+
+    def _point(self, path: Optional[Path]) -> None:
+        self._pointed = path
+        self._show_around()
+
+    def _ask_delete(self, path: Path) -> None:
+        dialog = Adw.AlertDialog(heading=_("Delete {name}?").format(name=path.stem), body=_("It will be deleted from this project. The file you added it from stays."))
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("delete", _("Delete"))
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, response: response == "delete" and self._delete(path))
+        dialog.present(self.page)
+
+    def _delete(self, path: Path) -> None:
+        if self.page:
+            self.page.note()
+        model = self._of(path)
+        if model:
+            self._show(model, False)
+            model.forget()
+        self.project.remove_model(path)
+        if self.page:
+            self.offer()
+
+    # --- adding
+    def dropped(self, paths: List[Path]) -> bool:
+        photos, other = photo_paths(paths)
+        models = [path for path in other if path.suffix.lower() in ADDED_TYPES]
+        if len(models) < len(other):
+            toast(self.page, _("Only photos and models (STEP, STL, 3MF, OBJ) can be added"))
+        if photos:
+            self._add_photos(photos)
+        if models:
+            self._adding += len(models)
+            self.refresh()
+            for path in models:
+                add_model(self.project, path, lambda made, trouble, name=path.name: self._added(name, made, trouble))
+        return bool(photos or models)
+
+    def _added(self, name: str, made: Optional[Path], trouble: str) -> None:
+        self._adding -= 1
+        if not self.page:
+            return
+        if trouble:
+            toast(self.page, f"{name}: {trouble}")
+            self.refresh()
+            return
+        self.offer()
+        self._fresh = made
+        self.choose(self._of(made))
+        self.moving.set_active(True)
+
+    def _add_photos(self, paths: List[Path]) -> None:
         def copy():
             done, failed = [], ""
             for path in paths:
@@ -191,150 +245,382 @@ class ModelTool(Tool):
                 toast(self.page, _("Could not add {name}").format(name=failed))
         threading.Thread(target=copy, daemon=True).start()
 
-    def _failed(self) -> None:
-        self._trouble = _("This computer cannot show 3D models")
-        self.refresh()
-
     def close(self) -> None:
         super().close()
-        self._save()
-        if self.layer:
-            self.layer.see(None, False)
-            self.layer.model = self.layer = None
+        for model in self.models:
+            model.close()
+        self.zero.close()
 
     def shown(self) -> str:
-        """The model inside the project, while it is seen over the photo."""
-        return self._name(self.path) if self.layer and self.layer.get_visible() else ""
+        """The model inside the project that is seen over the photo, the chosen one first."""
+        seen = [model for model in self.visible if model.layer and model.layer.get_visible()]
+        return self._name((self.chosen if self.chosen in seen else seen[0]).path) if seen else ""
 
-    # --- putting it somewhere
-    def _put(self) -> None:
-        cube = self.zero.cube(self.page.photo)
-        self.zero.choose(self.page.photo, cube)
-        self._stand(beside(self._shot.cubes[cube], self._shot.camera, self.layer.model.low, self.layer.model.high))
+    # --- the chosen one in this photo
+    @property
+    def _shot(self) -> Optional[Shot]:
+        return self.zero.shot(self.page.photo)
 
-    def _stand(self, stand: Optional[Stand]) -> None:
-        if stand:
-            self.stands[self._here] = stand
-        else:
-            self.stands.pop(self._here, None)
-        if self._unsaved:
-            GLib.source_remove(self._unsaved)
-        self._unsaved = GLib.timeout_add(500, self._save)
-        self.refresh()
-
-    def _save(self) -> bool:
-        if self._unsaved:
-            GLib.source_remove(self._unsaved)
-            self._unsaved = 0
-            self.project.keep_stands(self.path.name, {photo: list(stand) for photo, stand in self.stands.items()})
-        return False
-
-    def _set(self, *_args) -> None:
-        if self.standing and not self._silent:
-            self._stand(self.standing._replace(turn=self.turn.get_value(), lift=self.lift.get_value()))
-
-    def grab(self, x: float, y: float) -> bool:
-        stand, view = self.standing, self.view()
-        if not stand or not view or self.page.busy or not view.covers(x, y):
-            return False
-        self._held = self._shot.camera.spot((stand.x, stand.y, stand.lift + self._level))
-        return True
-
-    def click(self, x: float, y: float) -> None:
-        look = self._look()
-        cube = look and (labelled(self.marks, x, y) or self.zero.at(self.page.photo, look, x, y))
-        if cube:
-            self.zero.choose(self.page.photo, cube)
-
-    def pull(self, dx: float, dy: float) -> None:
-        stand, frame = self.standing, self.page.canvas.frame()
-        if not stand or not frame:
-            return
-        camera = self._shot.camera
-        scale = frame[2] / camera.size[0]
-        at = camera.ground((self._held[0] + dx / scale, self._held[1] + dy / scale), stand.lift + self._level)
-        if at:
-            self._stand(stand._replace(x=at[0], y=at[1]))
-
-    # --- showing it
-    def view(self) -> Optional[View]:
-        frame = self.page and self.page.canvas.frame()
-        if not frame or not self.layer:
-            return None
-        low, high = self.layer.model.low, self.layer.model.high
-        if self.known(self.page.photo):
-            return View(self.found.cameras[self._here].of(self.found.place), frame, low, high)
-        stand = self.standing
-        return View(self._shot.camera.of(stand._replace(lift=stand.lift + self._level).place(low, high)), frame, low, high) if stand else None
+    @property
+    def standing(self):
+        """Where the user put it, as this photo has it."""
+        return self.chosen.stand(self.page.photo) if self.chosen and self.chosen.ready else None
 
     @property
     def _level(self) -> float:
         return self.zero.level(self.page.photo)
 
+    def _stand(self, stand) -> None:
+        self.chosen.move(self.page.photo, stand)
+        self.refresh()
+
+    def _put(self) -> None:
+        self.chosen.begin(self.page.photo)
+        if not self.active:
+            self.moving.set_active(True)
+        self.refresh()
+
+    def _set(self, *_args) -> None:
+        if self.standing and not self._silent:
+            self._stand(self.standing._replace(turn=self.turn.get_value(), lift=self.lift.get_value()))
+
+    def _set_look(self, *_args) -> None:
+        if self.chosen and not self._silent:
+            self.chosen.opacity, self.chosen.outlined = self.opacity.get_value() / 100, self.outline.get_active()
+            self.refresh()
+
+    def _set_own(self, *_args) -> None:
+        if self.standing and not self._silent:
+            self.chosen.keep_only_in(self.page.photo, self.own.get_active())
+            self.refresh()
+
+    def _joined(self) -> None:
+        if self.page:
+            self.page.note()
+        self._pulled = None  # it goes by the cameras from before; a drag along the surface goes by the photo
+        for model in self.models:
+            model.joined()
+        if self.page:
+            self.page.accept(self)
+
+    # --- undo
+    def state(self):
+        return tuple((model.path, kept) for model in sorted(self.models, key=lambda model: model.path) if (kept := model.state())), self.zero.state()
+
+    def restore(self, state) -> None:
+        models, zeros = dict(state[0]), state[1]
+        for model in self.models:
+            if model.state() != models.get(model.path):
+                model.restore(models.get(model.path))
+                self._show(model, True)  # or it could not be seen what has changed
+        self.zero.restore(zeros)
+        self.refresh()
+
+    # --- the pointer
     def _look(self) -> Optional[Look]:
-        """For what is drawn around the model; None when that is not to be seen."""
-        frame = self.page.canvas.frame()
-        if not self.active or self.page.busy or self._loading or self._trouble or not frame or self.known(self.page.photo) or not self._shot or not self._shot.camera:
+        """For what is drawn around the models, where a cube shows how the photo was taken."""
+        frame, shot = self.page.canvas.frame(), self._shot
+        return View(shot.camera, frame, (0., 0., 0.), (1., 1., 1.)).look()._replace(near=1.) if frame and shot and shot.camera else None
+
+    def _middle(self) -> Tuple[Optional[Look], Optional[Vector]]:
+        """The middle of the chosen model, when there is something to be pulled."""
+        stand, look = self.standing if self.active else None, self._look()
+        if not stand or not look:
+            return None, None
+        center = stand._replace(lift=stand.lift + self._level).place(self.chosen.body).out(self.chosen.body.middle)
+        return (look, center) if look.ahead(center) else (None, None)
+
+    def _arrows(self) -> Tuple[Optional[Look], Optional[Arrows]]:
+        look, center = self._middle()
+        if not look or not self.moving.get_active():
+            return None, None
+        canvas = self.page.canvas
+        return look, Arrows.of(self.standing, center, look.pixel(center) * max(55., min(105., .22 * min(canvas.get_width(), canvas.get_height()))))
+
+    def _rings(self):
+        look, center = self._middle()
+        if not look or not self.turning.get_active():
             return None
-        return View(self._shot.camera, frame, (0., 0., 0.), (1., 1., 1.)).look()._replace(near=1.)
+        canvas, pixel, body = self.page.canvas, look.pixel(center), self.chosen.body
+        most = .42 * min(canvas.get_width(), canvas.get_height())
+        return look, center, rings(center, pixel * max(50., min(most, .55 * math.dist(body.low, body.high) / pixel)), self.standing)
 
-    def _show_surface(self) -> None:
-        look, stand = self._look(), self.standing
-        self.marks.set_visible(bool(look))
-        if not look:
-            self.surface.show(None)
+    def _under(self, x: float, y: float):
+        """The arrow or the ring there."""
+        look, arrows = self._arrows()
+        if arrows:
+            return arrows.under(look, x, y)
+        around = self._rings()
+        return ring_at(*around, x, y) if around else None
+
+    def _model_at(self, x: float, y: float) -> Optional[Standing]:
+        """The nearest one; the chosen one before the others."""
+        frame = self.page.canvas.frame()
+        seen = [(model, model.view(self.page.photo, frame)) for model in reversed(self._order)]
+        hit = [model for model, view in seen if view and view.covers(x, y)]
+        return self.chosen if self.chosen in hit else hit[0] if hit else None
+
+    def hover(self, x: float, y: float) -> None:
+        hot = self._under(x, y)
+        if hot != self._hot:
+            self._hot = hot
+            self._show_handles()
+            if hot is None:
+                self.page.canvas.point()
+            else:
+                self.page.canvas.set_cursor(Gdk.Cursor.new_from_name("grab"))
+
+    def leave(self) -> None:
+        if self._hot is not None:
+            self._hot = None
+            self.page.canvas.point()
+            self._show_handles()
+
+    def grab(self, x: float, y: float) -> bool:
+        if not self.active or not self.standing:
+            return False
+        self._began, self._hot = (x, y), self._under(x, y)
+        if self._hot is not None:
+            look, arrows = self._arrows()
+            if arrows:
+                self._pulled = Slide(look, arrows, self._hot, self.standing, x, y)
+            else:
+                look, center, all_ = self._rings()
+                self._pulled = Twist(look, center, all_[self._hot], self._hot, self.standing, self._shot.cubes[self.zero.cube(self.page.photo)].turn, x, y)
+            return True
+        stand, view = self.standing, self.chosen.view(self.page.photo, self.page.canvas.frame())
+        if not self.moving.get_active() or not view or not view.covers(x, y):
+            return False
+        self._held = self._shot.camera.spot((stand.x, stand.y, stand.lift + self._level))
+        return True
+
+    def pull(self, dx: float, dy: float) -> None:
+        stand, frame = self.standing, self.page.canvas.frame()
+        if not stand or not frame:
             return
-        cube, marks = self._shot.cubes[self.zero.cube(self.page.photo)], self.zero.marks(self.page.photo)
-        footprint = stand.footprint(self.layer.model.low, self.layer.model.high, self._level) if stand else []
-        if stand and abs(stand.lift) >= 1:
-            ends = (stand.x, stand.y, self._level), (stand.x, stand.y, self._level + stand.lift)
-            marks.append(Mark((), ends, number(stand.lift, 0) + " mm", None))
-        self.surface.show(look, grid(self._level, cube.corners(0.), footprint), footprint)
-        self.marks.show(look, marks, None)
+        x, y = self._began[0] + dx, self._began[1] + dy
+        if isinstance(self._pulled, Slide):
+            self._stand(self._pulled.pull(x, y))
+        elif self._pulled:
+            keys = Gdk.Display.get_default().get_default_seat().get_keyboard()
+            self._stand(self._pulled.pull(x, y, bool(keys and keys.get_modifier_state() & Gdk.ModifierType.SHIFT_MASK)))
+        elif self._held:  # along the surface it is on
+            camera = self._shot.camera
+            scale = frame[2] / camera.size[0]
+            at = camera.ground((self._held[0] + dx / scale, self._held[1] + dy / scale), stand.lift + self._level)
+            if at:
+                self._stand(stand._replace(x=at[0], y=at[1]))
 
+    def release(self) -> None:
+        self._pulled = self._held = self._hot = None
+        self.refresh()
+
+    def click(self, x: float, y: float) -> None:
+        if self.active and self._under(x, y) is not None:
+            return
+        look = self._look() if self.moving.get_active() else None
+        cube = look and (labelled(self.marks, x, y) or self.zero.at(self.page.photo, look, x, y))
+        if cube:
+            stand = self.standing
+            self.zero.choose(self.page.photo, cube)
+            if stand:
+                self._stand(stand)  # as high above the new 0
+            return
+        self.choose(self._model_at(x, y) or (self.chosen if self.active else None))
+
+    # --- showing it
     def refresh(self) -> None:
         if not self.page:
             return
-        if self.active and self.layer and not self.known(self.page.photo):
-            self.zero.ask(self.page.photo)
-        view = self.view()
-        if self.layer:
-            self.layer.see(view if self.active and not self._trouble else None, self.outline.get_active())
-            self.layer.set_opacity(self.opacity.get_value() / 100)
-        self._show_surface()
-        known, stand, works = self.known(self.page.photo), self.standing, not self._trouble and not self._loading
-        self.look_row.set_visible(works and bool(known or stand))
-        self.stand_row.set_visible(works and bool(stand) and not self.page.busy)
+        photo = self.page.photo
+        if self.under.get_parent() is None:
+            self.page.add_layer(self.under, lowest=True)
+            for layer in (self.arrows, self.rings, self.marks):
+                self.page.add_layer(layer)
+        if self.active and not self.chosen and len(self.visible or self.models) == 1:
+            model = (self.visible or self.models)[0]
+            self._show(model, True)
+            self.chosen = model
+        for model in self.visible:
+            model.load()
+            if model.ready and not model.known(photo):
+                self.zero.ask(photo)
+                if model.unsettled(photo):
+                    self.page.note()
+                    model.settle(photo)
+                    self.page.accept(self)
+        if len(self.page.photos) > 1 and any(model.put and model.ready for model in self.visible):
+            self.zero.join(self.page.photos)
+        if self._fresh and self.chosen and self.chosen.path == self._fresh and self.chosen.ready and self._shot:
+            self._fresh = None
+            if self._shot.camera and self._shot.cubes:
+                self.chosen.begin(photo)
+        self._show_models()
+        self._show_around()
+        self._show_handles()
+        self._show_row()
+        self._show_list()
+        self.page.show_row()
+        self.page.touched()
+
+    def _show_models(self) -> None:
+        frame, seen = self.page.canvas.frame(), []
+        for model in self.models:
+            view = model.view(photo=self.page.photo, frame=frame) if model.visible else None
+            if model.layer:
+                if model.layer.get_parent() is None:
+                    self.under.add_overlay(model.layer)
+                model.layer.see(view, model.outlined)
+                model.layer.set_opacity(model.opacity)
+            if view:
+                seen.append((-(view.near + view.far), len(seen), model))
+        order = [model for _away, _n, model in sorted(seen)]
+        if order != self._order:
+            self._order = order
+            for model in order:
+                model.layer.insert_before(self.under, None)
+
+    def _show_around(self) -> None:
+        """The surface with the cubes while a model is being moved; the box around the one pointed at in the list."""
+        frame, pointed = self.page.canvas.frame(), self._of(self._pointed)
+        view = pointed.view(self.page.photo, frame) if pointed and pointed.visible and self.list.get_mapped() and not self.active else None
+        look = self._look() if self.active and self.chosen and not self.chosen.known(self.page.photo) and self.chosen.ready else None
+        self.marks.set_visible(bool(view or look))
+        if view:
+            self.surface.show(None)
+            self.marks.show(view.look(), [Mark(tuple(Line(a, b) for a, b in pointed.box()), (), "", None, False)], None)
+            return
+        if not look:
+            self.surface.show(None)
+            return
+        stand, cube = self.standing, self._shot.cubes[self.zero.cube(self.page.photo)]
+        footprint = stand.footprint(self.chosen.body, self._level) if stand else []
+        marks = self.zero.marks(self.page.photo) if self.moving.get_active() else []
+        if stand and self.moving.get_active() and abs(stand.lift) >= 1:
+            ends = (stand.x, stand.y, self._level), (stand.x, stand.y, self._level + stand.lift)
+            marks.append(Mark((), ends, number(stand.lift, 0) + " mm", None))
+        if isinstance(self._pulled, Twist):
+            marks.append(Mark((), (), number(self._pulled.shown, 0) + "°", self._pulled.holds))
+        elif isinstance(self._pulled, Slide) and len(self._pulled.handle) == 1:
+            _look, arrows = self._arrows()
+            if arrows:
+                marks.append(Mark((), (), f"{'+' if self._pulled.moved[0] > 0 else ''}{number(self._pulled.moved[0], 0)} mm", arrows.tip(self._pulled.handle)))
+        self.surface.show(look, grid(self._level, cube.corners(0.), footprint), footprint)
+        self.marks.show(look, marks, None)
+
+    def _show_handles(self) -> None:
+        look, arrows = self._arrows()
+        held = isinstance(self._pulled, Slide)
+        self.arrows.show(look, arrows, self._pulled.handle if held else self._hot, held)
+        around = self._rings()
+        if around:
+            self.rings.show(*around, self._hot, self._pulled if isinstance(self._pulled, Twist) else None)
+        else:
+            self.rings.show(None)
+
+    @property
+    def open(self) -> bool:
+        return self.active or bool(self.chosen)
+
+    def _show_row(self) -> None:
+        model, stand, shot = self.chosen, self.standing, self._shot
+        ready = bool(model and model.ready)
+        known = ready and model.known(self.page.photo)
+        nowhere = ready and not known and not stand
+        self.look_row.set_visible(ready and bool(known or stand))
+        self.stand_row.set_visible(bool(stand) and self.active)
+        self.turn_line.set_visible(self.turning.get_active())
+        self.lift_line.set_visible(self.moving.get_active())
+        self.own.set_visible(len(self.page.photos) > 1)
+        self._silent = True
+        if model:
+            self.opacity.set_value(100 * model.opacity)
+            self.outline.set_active(model.outlined)
         if stand:
-            self._silent = True
             self.turn.set_value(stand.turn)
             self.lift.set_value(stand.lift)
-            self._silent = False
-        empty = self._shot is not None and not self._shot.camera
-        self.ask.set_visible(works and not known and not stand and not empty)
-        self.put.set_visible(works and not known and not stand and bool(self._shot and self._shot.camera))
-        self.offers.set_visible(self.ask.get_visible() or self.put.get_visible())
-        said = (self._trouble or _("Loading the model") if not works else "" if known else
-                self._advice() if stand else
-                _("There is no cube in this photo, so the model cannot be shown in it.") if empty else
-                _("It is not known where the model stands in this photo.") if self.found else
+            self.own.set_active(model.only_in(self.page.photo))
+        self._silent = False
+        empty = shot is not None and not shot.camera
+        self.ask.set_visible(nowhere and not empty)
+        self.put.set_visible(nowhere and bool(shot and shot.camera))
+        for button, likely in ((self.ask, not (model and model.own)), (self.put, bool(model and model.own))):
+            (button.add_css_class if likely else button.remove_css_class)("suggested-action")
+        self.said.set_label(self._advice(known, stand, empty))
+
+    def _advice(self, known: bool, stand, empty: bool) -> str:
+        model = self.chosen
+        if not model:
+            return _("Choose a model in the list.") if self.models else _("There is no model yet. Add your own, or let the agent make one.")
+        if model.trouble or not model.ready:
+            return model.trouble or _("Loading the model")
+        if known:
+            return _("The agent measured where this model stands, so it cannot be moved here.") if self.active else model.path.stem
+        if stand:
+            if not self.active:
+                return model.path.stem
+            if self.turning.get_active():
+                return _("Pull a ring to turn the model.")
+            said = [_("Pull an arrow or a square, or drag the model along the surface.")]
+            if len(self._shot.cubes) > 1:
+                said.append(_("Click a cube to have 0 at its bottom."))
+            if self._shot.on(self.zero.cube(self.page.photo)).doubtful:
+                said.append(_("The cube with 0 is hard to read here, so the height may be off."))
+            return " ".join(said)
+        return (_("There is no cube in this photo, so the model cannot be shown in it.") if empty else
+                _("It is not known where the model stands in this photo.") if model.found or model.put else
+                _("Put the model into the photo, or have its place found if the real thing is there.") if model.own else
                 _("It is not known yet where this model stands in the photos."))
-        self.said.set_label(said)
-        self.words.set_visible(bool(said) and not (stand and self.page.busy))
 
-    def _advice(self) -> str:
-        said = [_("Drag the model where it should stand.")]
-        if len(self._shot.cubes) > 1:
-            said.append(_("Click a cube to have 0 at its bottom."))
-        if self._shot.on(self.zero.cube(self.page.photo)).doubtful:
-            said.append(_("The cube with 0 is hard to read here, so the height may be off."))
-        return " ".join(said)
+    def _show_list(self) -> None:
+        photo = self.page.photo
 
+        def about(model: Standing) -> str:
+            if model.trouble or not model.visible:
+                return model.trouble or _("Hidden")
+            if model.coming(photo):
+                return _("Loading the model")
+            if not model.known(photo) and not model.stand(photo):
+                return _("Not in this photo")
+            return " × ".join(number(side, 0) for side in model.layer.model.size) + " mm"
+        note = (_("Preparing the model") if self._adding else
+                _("There is no model yet. Add your own, or let the agent make one.") if not self.models else
+                _("Working out how the photos fit together, for a more exact place.") if self.zero.joining else "")
+        self.list.show([Listed(model.path, about(model), model.visible, model.own, model.coming(photo)) for model in self.models], self.chosen and self.chosen.path, note)
+
+    # --- the keyboard
     def key(self, name: str) -> bool:
         if name == "space":
-            self.button.set_active(not self.active)
-        elif name == "o" and self.active and self.look_row.get_visible():
+            self._space()
+        elif name == "o" and self.look_row.get_mapped():
             self.outline.set_active(not self.outline.get_active())
+        elif name == "g":
+            self.moving.set_active(not self.moving.get_active())
+        elif name == "r":
+            self.turning.set_active(not self.turning.get_active())
+        else:
+            return False
+        return True
+
+    def _space(self) -> None:
+        """Hides what is shown, and shows the same again."""
+        shown = self.visible
+        if shown:
+            self._hid = [model.path for model in shown], self.chosen and self.chosen.path
+            for model in shown:
+                self._show(model, False)
+        else:
+            for model in [model for model in self.models if model.path in self._hid[0]] or self.models[:1]:
+                self._show(model, True)
+            self.chosen = self._of(self._hid[1])
+        self.refresh()
+
+    def cancel(self) -> bool:
+        if self.active:
+            for button in self.buttons:
+                button.set_active(False)
+        elif self.chosen:
+            self.choose(None)
         else:
             return False
         return True

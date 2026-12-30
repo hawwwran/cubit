@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 from .i18n import number
 from .placing import Rect, Spot
 from .marks import Mark
-from .room import Room, Seen, Side
+from .room import Room, Rooms, Seen, Side
 from .shapes import Curve, Line, Point
 
 FOUND = 2.  # pixels, how exactly the app finds a place
@@ -35,12 +35,13 @@ class End:
     spots: Dict[Path, Spot] = field(default_factory=dict)  # once it is known where it is
     searched: bool = False
     apart: bool = False  # it clearly is not in that plane
-    sure: bool = False  # another photo, or the user, says that it is
+    guessed: bool = False  # the app found it in another photo, but something else may be there as well
+    sure: bool = False  # another photo, or the user, says that it is where it seems
 
     @property
     def assumed(self) -> bool:
-        """Only the user's choice of the surface tells where it is."""
-        return bool(self.on) and len(self.seen) == 1 and not self.sure
+        """Only a guess, or the user's choice of the surface, tells where it is."""
+        return not self.sure and (self.guessed or bool(self.on) and len(self.seen) == 1)
 
 
 @dataclass(eq=False)
@@ -83,9 +84,30 @@ class Taken:
                 self.wrong = "beside"
 
 
+@dataclass(frozen=True)
+class Kept:
+    """A measurement as it is, to go back to. The user can change only where its ends are seen; the rest follows."""
+    taken: Taken
+    seen: Tuple
+    rest: Tuple = field(compare=False)
+
+    @classmethod
+    def of(cls, taken: Taken) -> Kept:
+        return cls(taken, tuple(tuple(sorted(end.seen.items())) for end in taken.ends), tuple((dict(end.hints), end.apart, end.guessed, end.sure) for end in taken.ends))
+
+    def back(self) -> bool:
+        """False when it is so already."""
+        if Kept.of(self.taken) == self:
+            return False
+        for end, seen, rest in zip(self.taken.ends, self.seen, self.rest):
+            end.seen = dict(seen)
+            end.hints, end.apart, end.guessed, end.sure = dict(rest[0]), *rest[1:]
+        return True
+
+
 class Measuring:
-    def __init__(self, keep: Path, on_change: Callable[[], None]):
-        self.keep, self.on_change = keep, on_change
+    def __init__(self, rooms: Rooms, on_change: Callable[[], None]):
+        self._rooms, self.on_change = rooms, on_change
         self.room: Optional[Room] = None  # of all the photos
         self._alone: Dict[Path, Room] = {}  # of those that do not go together with the rest
         self.kind, self.on_surface = "distance", False
@@ -93,6 +115,7 @@ class Measuring:
         self.ends: List[End] = []  # of the next one
         self.guide: Dict[Path, List[Spot]] = {}  # where the top of a height can be
         self.pending: Optional[End] = None  # an end that is being looked for
+        self.waiting: List[End] = []  # clicked meanwhile, to be looked for next
         self.last: Optional[End] = None  # may still be put right in the other photo
         self.missed = self.nowhere = self.outside = False
         self.chosen: Optional[Taken] = None  # the one to be highlighted
@@ -108,22 +131,26 @@ class Measuring:
         self.close()
         self._unfinished()
         self._asked = False
-        self.room = Room(photos, self.keep, self._again)
+        self.room = self._rooms.open(photos, self._again)
 
     def _again(self) -> None:
         """Another photo may have come: what was measured before holds, a little more exactly."""
-        for taken in self.done if self.room and self.room.known is not None else ():
+        self._fit(self.done)
+        self.on_change()
+
+    def _fit(self, measured: List[Taken]) -> None:
+        for taken in measured if self.room and self.room.known is not None else ():
             taken.room = self.of(taken.ends[0].first)
             if all(photo in taken.room.photos for end in taken.ends for photo in end.seen):
                 self._work_out(taken)
             else:
                 taken.take(None)  # its photos do not go together any more
-        self.on_change()
 
     def close(self) -> None:
-        for room in (self.room, *self._alone.values()):
-            if room:
-                room.close()
+        if self.room:
+            self.room.close(self._again)
+        for room in self._alone.values():
+            room.close()
         self.room, self._alone = None, {}
 
     def of(self, photo: Path) -> Optional[Room]:
@@ -143,15 +170,20 @@ class Measuring:
         return self.ready(photo) and len(self.of(photo).sizes) > 1
 
     # --- the photo beside this one
+    @property
+    def _asked_about(self) -> Optional[End]:
+        """The place to be looked at in the other photo."""
+        return self.pending if self.pending and (self.pending.searched or not self.last) else self.last
+
     def others(self, photo: Path) -> List[Path]:
         """Those that can be shown beside this one, the best first."""
         if not self.pairs(photo):
             return []
-        end = self.pending or self.last
-        if self.pending and photo != end.first:
+        end = self._asked_about
+        if end and end is self.pending and photo != end.first:
             return [end.first]
         rest = [p for p in self.of(photo).sizes if p != photo]
-        if self.pending and end.searched:
+        if end and end is self.pending and end.searched:
             return [p for p in end.lines if p != photo and p not in end.skipped]
         if end:
             rank = [*end.seen, *(p for p in end.lines if not end.on or p in end.spots), *end.spots]
@@ -193,7 +225,8 @@ class Measuring:
         self.on_change()
 
     def _unfinished(self) -> None:
-        self.ends, self.guide, self.pending, self.last, self.trying, self.missed, self.nowhere, self.outside = [], {}, None, None, None, False, False, False
+        self.ends, self.guide, self.pending, self.waiting, self.last, self.trying = [], {}, None, [], None, None
+        self.missed = self.nowhere = self.outside = False
 
     def _end(self, photo: Path, at: Spot, reading: float) -> End:
         """`on` where nothing else is needed to know the place."""
@@ -217,11 +250,20 @@ class Measuring:
             return
         self.missed = self.nowhere = self.outside = False
         self.chosen = self.trying = None
-        if end.on or self.kind == "height" and self.ends:
+        if self.pending and self.to_come:
+            self.waiting.append(end)
+        elif self.waiting:
+            self.waiting[-1] = end
+        elif end.on or self.kind == "height" and self.ends:
             self._place(end)
         elif self.pairs(photo):
             self._look_for(end)
         self.on_change()
+
+    @property
+    def to_come(self) -> int:
+        """How many places are still to be clicked."""
+        return NEEDED[self.kind] - len(self.ends) - len(self.waiting) - bool(self.pending)
 
     def _look_for(self, end: End) -> None:
         self.pending = end
@@ -230,11 +272,12 @@ class Measuring:
             if end is not self.pending:
                 return
             self._found(end, answer)
-            if answer and answer["sure"]:
+            if end.hints:
                 end.seen.update({p: (*spot, FOUND) for p, spot in end.hints.items()})
+                end.guessed = not answer["sure"]
                 self._settle(end)
             elif not end.lines:
-                self.pending, self.nowhere = None, True
+                self.pending, self.waiting, self.nowhere = None, [], True
             self.on_change()
         self.of(end.first).find(end.first, end.seen[end.first][:2], None, found)
 
@@ -262,6 +305,8 @@ class Measuring:
                 for taken in self.done:
                     if end in taken.ends:
                         self._work_out(taken)
+            elif end.sure and end is self.last:
+                self._next_doubt(end)
             self.on_change()
 
         def placed(answer: Optional[Dict]) -> None:
@@ -279,27 +324,30 @@ class Measuring:
 
     def same(self, photo: Path, at: Spot, reading: float) -> None:
         """The place that is being looked for, or was found last, is there in the other photo."""
-        end = self.pending or self.last
+        end = self._asked_about
         if not end or end.on and not end.assumed or not end.searched or photo == end.first:
             return
         seen = {end.first: end.seen[end.first], photo: (*self._pixel(photo, at), reading)}
 
         def checked(answer: Optional[Dict]) -> None:
-            if end is not (self.pending or self.last):
-                return
+            if end is not self.pending and not any(end in ends for ends in (self.ends, *(taken.ends for taken in self.done))):
+                return  # removed meanwhile
             self.missed = not answer or answer["off"][0] > max(AWAY * self.of(photo).sizes[photo][0], 2 * max(one[2] for one in seen.values()))
             if not self.missed:
-                end.seen, end.apart = seen, False
-                self._settle(end)
+                end.seen, end.hints, end.apart, end.guessed = seen, {}, False, False
+                if end is self.pending:
+                    self._settle(end)
+                else:
+                    self._put_right(end)
                 self._next_doubt(end)
             self.on_change()
         self.of(photo).measure("distance", [(seen, None)], checked)
 
     def click_beside(self, photo: Path, at: Spot, reading: float) -> None:
         """In the photo beside: the place that was found is another one, or a new one."""
-        last = self.last
-        right = last and last.searched and (not last.on or last.assumed) and photo != last.first
-        (self.same if not self.pending and right else self.click)(photo, at, reading)
+        end = self._asked_about
+        right = end and end.searched and (not end.on or end.assumed) and photo != end.first
+        (self.same if right else self.click)(photo, at, reading)
 
     def cancel(self) -> bool:
         """Leaves what is going on; False when nothing is."""
@@ -309,27 +357,20 @@ class Measuring:
         return bool(self.pending or self.ends) and self.back()
 
     def _next_doubt(self, end: End) -> None:
-        """On to the other end of the same measurement that nothing confirms."""
+        """If nothing confirms this one, it is asked about, else another end of the same measurement."""
         ends = next((taken.ends for taken in self.done if end in taken.ends), self.ends)
-        self.last = next((one for one in sorted(ends, key=lambda one: not one.apart) if one.assumed), end)
+        self.last = next((one for one in sorted(ends, key=lambda one: (not one.apart, one is not end)) if one.assumed), end)
 
     def can_agree(self, photo: Optional[Path]) -> bool:
         """Whether that photo shows a place for the user to confirm."""
-        if self.pending:
-            return photo in self.pending.hints
-        last = self.last
-        return bool(last and last.assumed and last.searched and not last.apart and photo != last.first and photo in last.spots)
+        last = self._asked_about
+        return bool(last and last is not self.pending and last.assumed and last.searched and not last.apart and photo != last.first and photo in last.spots)
 
     def agree(self, photo: Path) -> None:
-        if not self.can_agree(photo):
-            return
-        if not self.pending:
+        if self.can_agree(photo):
             self.last.sure = True
             self._next_doubt(self.last)
             self.on_change()
-        else:
-            size = self.of(photo).sizes[photo]
-            self.same(photo, tuple((p + .5) / s for p, s in zip(self.pending.hints[photo], size)), FOUND)
 
     def skip(self, photo: Path) -> None:
         end = self.pending
@@ -337,23 +378,31 @@ class Measuring:
             end.skipped.add(photo)
             self.missed = False
             if not set(end.lines) - end.skipped:
-                self.pending, self.nowhere = None, True
+                self.pending, self.waiting, self.nowhere = None, [], True
             self.on_change()
 
     def _settle(self, end: End) -> None:
+        """One more end is known."""
         self.pending, self.last = None, end
-        taken = next((t for t in self.done if end in t.ends), None)
-        if not taken:
-            if end not in self.ends:
-                self.ends.append(end)
-            if len(self.ends) < NEEDED[self.kind]:
-                self._partly()
-                return
-            taken = Taken(self.kind, self.ends, self.of(end.first))
-            self.done.append(taken)
-            self.ends, self.guide = [], {}
-            self.last = next((one for one in taken.ends if one.apart), end)
+        self.ends.append(end)
+        if len(self.ends) < NEEDED[self.kind]:
+            self._partly()
+            if self.waiting:
+                following = self.waiting.pop(0)
+                (self._place if self.kind == "height" else self._look_for)(following)
+            return
+        taken = Taken(self.kind, self.ends, self.of(end.first))
+        self.done.append(taken)
+        self.ends, self.guide = [], {}
+        self._next_doubt(end)
         self._work_out(taken)
+
+    def _put_right(self, end: End) -> None:
+        taken = next((t for t in self.done if end in t.ends), None)
+        if taken:
+            self._work_out(taken)
+        else:
+            self._partly()
 
     def _partly(self) -> None:
         ends = list(self.ends)
@@ -409,6 +458,10 @@ class Measuring:
 
     def back(self) -> bool:
         """One step; False when there is nothing to take back."""
+        if self.waiting:
+            self.waiting.pop()
+            self.on_change()
+            return True
         if self.pending:
             self.pending = None
         elif self.ends:
@@ -426,13 +479,29 @@ class Measuring:
         self._unfinished()
         self.done, self.chosen = [], None
 
+    # --- undo
+    @property
+    def unfinished(self) -> bool:
+        """`back` would take back a click, not a measurement."""
+        return bool(self.waiting or self.pending or self.ends)
+
+    def state(self) -> Tuple[Kept, ...]:
+        return tuple(map(Kept.of, self.done))
+
+    def restore(self, state: Tuple[Kept, ...]) -> None:
+        self._unfinished()
+        before, self.done, self.chosen = self.done, [kept.taken for kept in state], None
+        changed = [kept.taken for kept in state if kept.back() or kept.taken not in before]
+        self._fit(changed)
+        self.on_change()
+
     # --- showing it
     def _pixel(self, photo: Path, at: Spot) -> Spot:
         return tuple(p * size - .5 for p, size in zip(at, self.of(photo).sizes[photo]))
 
     def around(self, photo: Path) -> Optional[Spot]:
         """The place that is worth a closer look in the other photo."""
-        end = self.pending or self.last
+        end = self._asked_about
         if end and end.on:
             spot = end.spots.get(photo)
         else:
@@ -449,7 +518,7 @@ class Measuring:
         if not frame or not self.ready(photo):
             return []
         place, out = self.onto(photo, frame), []
-        end = self.pending or (self.last if helping else None)
+        end = self._asked_about if helping else self.pending
         if end and (not end.on or end.assumed) and len(end.lines.get(photo, ())) > 1:
             out.append(Mark((Curve(tuple(map(place, end.lines[photo]))),), (), "", None, None, quiet=end is not self.pending))
         if len(self.guide.get(photo, ())) > 1 and self.ends:
@@ -457,10 +526,10 @@ class Measuring:
         for taken in sorted((*self.done, *filter(None, [self.trying])), key=lambda one: one is bright):
             spots = [end.spots.get(photo) for end in taken.ends]
             out.append(self._mark(taken, [spot and place(spot) for spot in spots], bright))
-        for one in (*self.ends, *filter(None, [self.pending])):
-            spot = one.spots.get(photo) or one.seen.get(photo) or (one.hints.get(photo) if helping or photo != one.first else None)
+        for one in (*self.ends, *filter(None, [self.pending]), *self.waiting):
+            spot = one.spots.get(photo) or one.seen.get(photo)
             if spot:
-                out.append(Mark((Point(place(spot)),), (), "", None, one is not self.pending or photo in one.seen))
+                out.append(Mark((Point(place(spot)),), (), "", None, quiet=one in self.waiting))
         return out
 
     @staticmethod

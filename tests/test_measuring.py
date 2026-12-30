@@ -13,6 +13,7 @@ except (ImportError, ValueError) as error:
     raise unittest.SkipTest(f"needs GTK: {error}")
 
 from cubit.measuring import Measuring, written  # noqa: E402
+from cubit.room import Rooms  # noqa: E402
 
 A, B, C = Path("a.jpg"), Path("b.jpg"), Path("c.jpg")
 FRAME = 0., 0., 1000., 800.
@@ -46,7 +47,7 @@ def places(count, off=0., **more):
 
 class Clicks(unittest.TestCase):
     def setUp(self):
-        self.it = Measuring(Path("unused"), lambda: None)
+        self.it = Measuring(Rooms(Path("unused")), lambda: None)
         self.room = self.it.room = FakeRoom()
 
     def texts(self):
@@ -66,15 +67,74 @@ class Clicks(unittest.TestCase):
         self.distance()
         self.assertEqual((self.texts(), self.it.ends), (["267 ± 2 mm"], []))
 
-    def test_a_doubtful_place_gives_no_number_until_the_user_says(self):
+    def test_undo(self):
+        self.distance()
+        one = self.it.state()
+        self.it.click(A, (.5, .5), 3.)
+        self.assertTrue(self.it.unfinished)
+        self.assertEqual(self.it.state(), one)  # a click is not a measurement yet
+        self.it.back()
+        self.assertFalse(self.it.unfinished)
+        self.it.remove(self.it.done[0])
+        self.assertEqual(self.it.state(), ())
+        self.it.restore(one)
+        self.room.answer(places(2, value=267.2, give=1.9))
+        self.assertEqual((self.texts(), self.it.state() == one), (["267 ± 2 mm"], True))
+
+    def test_undo_of_a_place_put_right(self):
+        self.it.click(A, (.5, .5), 3.)
+        self.room.answer(seen(False, b=[500, 400]))
+        self.room.answer(places(1))
+        self.sure((.8, .5), value=120., give=2.)
+        before = self.it.state()
+        self.it.same(B, (.3, .3), 3.)
+        self.room.answer(places(2))
+        self.room.asked.clear()
+        self.assertNotEqual(self.it.state(), before)
+        self.it.restore(before)
+        self.assertEqual(self.it.state(), before)
+        self.assertTrue(self.it.done[0].ends[0].guessed)
+
+    def test_a_guess_does_not_hold_the_user_up(self):
         self.it.click(A, (.5, .5), 3.)
         self.room.answer(seen(False, c=[500, 400]))
-        self.assertEqual((self.it.ends, self.it.other(A)), ([], B))
+        self.room.answer(places(1))
+        self.assertEqual((len(self.it.ends), self.it.other(A)), (1, C))
+        self.sure((.8, .5), value=120., give=2.)
+        self.assertEqual(self.texts(), ["≈ 120 ± 2 mm"])
+
+    def test_a_guess_can_be_put_right_while_the_next_place_is_looked_for(self):
+        self.it.click(A, (.5, .5), 3.)
+        self.room.answer(seen(False, b=[500, 400]))
+        self.room.answer(places(1))
+        self.it.click(A, (.8, .5), 3.)
+        first = self.it.ends[0]
+        self.it.click_beside(B, (.4, .4), 3.)
+        self.room.answer(seen(True, b=[700, 400]))  # the next place is found first
+        self.room.answer(places(1, off=1.))
+        self.assertEqual((len(first.seen), first.assumed, self.it.done[0].ends[0]), (2, False, first))
+        self.assertAlmostEqual(first.seen[B][0], 399.5)
+
+    def test_places_clicked_while_the_app_searches_wait_for_their_turn(self):
+        self.it.measure("angle")
+        for at in (.1, .4, .7):
+            self.it.click(A, (at, .5), 3.)
+        self.assertEqual((len(self.room.asked), self.it.to_come), (1, 0))
+        self.it.back()
+        self.assertEqual(self.it.to_come, 1)
+        self.room.answer(seen(True, b=[500, 400]))
+        self.assertEqual([len(self.it.ends), len(self.it.waiting), self.it.pending.first], [1, 0, A])
+
+    def test_a_place_that_is_not_found_asks_the_user(self):
+        self.it.click(A, (.5, .5), 3.)
+        self.room.answer(seen(False))
+        self.it.click(A, (.8, .5), 3.)
+        self.assertEqual((self.it.ends, len(self.it.waiting), self.it.other(A)), ([], 1, B))
         self.it.skip(B)
         self.assertEqual(self.it.other(A), C)
-        self.it.agree(C)
+        self.it.click_beside(C, (.4, .4), 3.)
         self.room.answer(places(1, off=4.))
-        self.assertEqual(len(self.it.ends), 1)
+        self.assertEqual((len(self.it.ends), self.it.waiting, bool(self.it.pending)), (1, [], True))
 
     def test_a_place_off_the_line_is_refused(self):
         self.it.click(A, (.5, .5), 3.)
@@ -86,6 +146,7 @@ class Clicks(unittest.TestCase):
 
     def test_a_late_answer_does_not_touch_the_next_place(self):
         self.it.click(A, (.5, .5), 3.)
+        self.it.back()
         self.it.click(A, (.2, .2), 3.)
         self.room.answer(seen(True, b=[500, 400]))
         self.assertFalse(self.it.pending.searched or self.it.ends)

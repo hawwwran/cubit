@@ -69,6 +69,35 @@ class Projects(Scratch):
         os.symlink("/etc/passwd", p.path / "results/link")
         self.assertEqual(projects.new_files(before, p.results()), ["results/table.png", "results/table.stl"])
 
+    def test_models_for_the_photos(self):
+        """Those that stand in them first, of each kind the newest."""
+        p = projects.Store(self.dir).create("x")
+        self.assertEqual(p.models(), [])
+        for when, name in enumerate(("placed.3mf", "older.3mf", "newer.3MF", "plan.dxf", "part.stl")):
+            (p.path / "results" / name).write_text("a")
+            os.utime(p.path / "results" / name, (1000 + when, 1000 + when))
+        (p.path / "work").mkdir(exist_ok=True)
+        (p.path / "work/placed.3mf.placed.json").write_text("{}")
+        self.assertEqual(p.models(), ["results/placed.3mf", "results/newer.3MF", "results/older.3mf"])
+
+    def test_own_models(self):
+        p = projects.Store(self.dir / "p").create("x")
+        (p.path / "results/table.3mf").write_text("the agent's")
+        (self.dir / "table.3mf").write_text("mine")
+        (self.dir / "ship (1).STL").write_text("mine")
+        self.assertEqual(p.add_model(self.dir / "table.3mf"), p.path / "models/table-2.3mf")
+        self.assertEqual(p.add_model(self.dir / "ship (1).STL"), p.path / "models/ship _1_.STL")
+        (p.path / "models/.123.3mf").write_text("half done")
+        self.assertEqual(sorted(p.models()), ["models/table-2.3mf", "results/table.3mf"])
+        self.assertEqual(list(p.results()), ["results/table.3mf"])
+        (p.path / "models/ship _1_.STL.3mf").write_text("to show")
+        (p.path / "work/ship _1_.STL.3mf.placed.json").write_text("{}")
+        p.keep_stands("ship _1_.STL.3mf", {"": {}})
+        p.remove_model(p.path / "models/ship _1_.STL.3mf")
+        p.remove_model(p.path / "results/table.3mf")  # not the user's
+        self.assertEqual((p.models(), list((p.path / "work").iterdir()), p.stands("ship _1_.STL.3mf")), (["models/table-2.3mf", "results/table.3mf"], [], {}))
+        self.assertFalse((p.path / "models/ship _1_.STL").exists())
+
     def test_marked_places(self):
         pins = [projects.Pin("photos/a.jpg", .25, .5), projects.Pin("photos/b.jpg", 1, 0, "results/x.3mf")]
         message = {"role": "user", "text": "Is 2 right?", "photos": [], "pins": [pin._asdict() for pin in pins]}

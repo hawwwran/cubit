@@ -64,7 +64,13 @@ flowboxchild { padding: 0; }
 .model > .file { border-radius: 0; border-width: 1px 0 0 0; }
 .hint { font-size: .85em; opacity: .65; margin: 14px; }
 .tools { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 16px; padding: 10px 12px; margin: 12px; box-shadow: 0 2px 14px alpha(black, .22); }
-.tools .linked button { padding-left: 13px; padding-right: 13px; }
+.tools .linked button, .bar .linked button { padding-left: 13px; padding-right: 13px; }
+.bar { background-color: @popover_bg_color; color: @popover_fg_color; padding: 4px 10px 6px 10px; border-bottom: 1px solid alpha(currentColor, .12); }
+.bar .offer { min-height: 46px; padding: 0 4px; }
+.bar .spacer { margin: 7px 5px; }
+.bar .tight .spacer { margin: 7px 2px; }
+.bar .tight button { padding-left: 7px; padding-right: 7px; min-width: 20px; }
+.bar button.flat:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
 .over { margin: 12px; }
 .over button { background-color: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 6px alpha(black, .16); }
 .over button:hover { background-color: mix(@popover_bg_color, @popover_fg_color, .06); }
@@ -73,12 +79,16 @@ flowboxchild { padding: 0; }
 .gallery { background-color: #202425; color: #fff; }
 .gallery .way { margin: 14px; min-width: 42px; min-height: 42px; }
 .gallery .way:disabled { opacity: 0; }
+.waiting { background-color: alpha(black, .5); }
+.waiting .card { background-color: @popover_bg_color; color: @popover_fg_color; padding: 20px 26px; margin: 12px; }
+.searching { padding: 7px 14px; margin: 14px; border-radius: 99px; }
 .column { background-color: @popover_bg_color; color: @popover_fg_color; padding: 12px; }
-.taken .row { border-radius: 9px; }
-.taken .row > button:first-child { padding: 5px 8px; }
-.taken .row.chosen { background-color: alpha(#d94a0d, .16); }
-.taken .number { min-width: 18px; min-height: 18px; border-radius: 99px; background-color: alpha(currentColor, .12); }
-.taken .chosen .number { background-color: #d94a0d; color: #fff; }
+.listing .row { border-radius: 9px; }
+.listing .row > button:not(.circular) { padding: 5px 8px; }
+.listing .row.chosen { background-color: alpha(#d94a0d, .16); }
+.listing .row.away > button:not(.circular) { opacity: .55; }
+.listing .number { min-width: 18px; min-height: 18px; border-radius: 99px; background-color: alpha(currentColor, .12); }
+.listing .chosen .number { background-color: #d94a0d; color: #fff; }
 .beside .name { padding: 4px 11px; border-radius: 99px; font-size: .85em; }
 .strip { background-color: #202425; }
 .thumb { padding: 0; border-radius: 8px; opacity: .55; }

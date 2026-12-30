@@ -11,6 +11,7 @@ from .gallery import SOON, WHOLE, Canvas, Hand
 from .i18n import _
 from .marks import Marks
 from .placing import Spot
+from .waiting import Searching
 from .widgets import load_texture
 
 CLOSE = .16  # of a photo, shown around a place that was found
@@ -30,6 +31,8 @@ class Beside(Gtk.Overlay, Hand):
         self.set_child(self.canvas)
         self.add_overlay(self.marks)
         self.add_overlay(self.name)
+        self.searching = Searching()
+        self.add_overlay(self.searching)
         self.ways = []
         for icon, tip, step, side in (("go-previous-symbolic", _("Compare with the previous photo"), -1, Gtk.Align.START),
                                       ("go-next-symbolic", _("Compare with the next photo"), 1, Gtk.Align.END)):

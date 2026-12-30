@@ -13,13 +13,18 @@ from . import detect
 from .marks import COLOR, Mark, Marks, rgba
 from .placing import Shot
 from .projects import Project
+from .room import Room, Rooms
 from .scene import Look
 from .shapes import Line, Vector
 
 
 class Zero:
-    def __init__(self, project: Project):
-        self.project = project
+    def __init__(self, project: Project, rooms: Rooms):
+        self.project, self._rooms = project, rooms
+        self.joined: List[Callable[[], None]] = []  # who wants to know that the photos are known together
+        self._room: Optional[Room] = None
+        self._photos: List[Path] = []  # of the room
+        self._together: Dict[Path, Shot] = {}
         self.changed: List[Callable[[], None]] = []  # who wants to know
         self._shots: Dict[Path, Optional[Shot]] = {}
         self._asked: set = set()
@@ -39,10 +44,44 @@ class Zero:
         detect.camera_of(photo, found)
 
     def known(self, photo: Path) -> bool:
-        return photo in self._shots
+        return bool(self.shot(photo)) or photo in self._shots
 
     def shot(self, photo: Path) -> Optional[Shot]:
+        return self._together.get(photo) or self.alone(photo)
+
+    def alone(self, photo: Path) -> Optional[Shot]:
+        """As the photo itself tells, less exactly than with the others."""
         return self._shots.get(photo)
+
+    # --- the photos together
+    def join(self, photos: List[Path]) -> None:
+        if photos == self._photos:
+            return
+        self.close()
+        self._photos = list(photos)
+        self._room = self._rooms.open(self._photos, self._joined)
+
+    @property
+    def together(self) -> bool:
+        return bool(self._together)
+
+    @property
+    def joining(self) -> bool:
+        return bool(self._room)
+
+    def _joined(self) -> None:
+        if not self._room or self._room.known is None:
+            return
+        self._together = self._room.shots
+        self.close()
+        for told in self.joined:
+            told()
+        self._tell()
+
+    def close(self) -> None:
+        room, self._room = self._room, None
+        if room:
+            room.close(self._joined)
 
     # --- the cube
     def cube(self, photo: Path) -> str:
@@ -62,6 +101,13 @@ class Zero:
 
     def choose(self, photo: Path, name: str) -> None:
         self.project.keep_zero(self._name(photo), name)
+        self._tell()
+
+    def state(self) -> Tuple[Tuple[str, str], ...]:
+        return tuple(sorted(self.project.zeros().items()))
+
+    def restore(self, state: Tuple[Tuple[str, str], ...]) -> None:
+        self.project.keep_zeros(dict(state))
         self._tell()
 
     def _tell(self) -> None:

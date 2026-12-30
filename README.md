@@ -19,10 +19,18 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **3MF models in 3D:** shown with a picture in their colours; a click opens them over the whole
   window, to turn, move and zoom.
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
-- **The model in the photos:** the 3MF model drawn over the real thing in each measured photo, more
-  or less transparent or only its outline, to see whether it is right. In a photo of another place, with
-  the cube in it, the model can be put where it should stand. Height 0 is the bottom of the lowest cube,
-  or of the one that is clicked; a grid shows that surface, and what the model covers of it.
+- **Models in the photos:** a list beside the photo has the 3MF models of the project. The eye shows or hides
+  each one; a click on it, in the list or in the photo, chooses it, and the bar at the top then sets how
+  transparent it is, or shows only its outline. What the agent measured stands over the real thing, to see
+  whether it is right. In a photo of another place, with the cube in it, a model can be put where it should
+  stand, and it then stands in all the other photos that show the cube too.
+- **Moving and turning them:** Move gives the chosen model an arrow for each axis and squares for two at once,
+  Rotate three rings that catch at right angles and every 15°. With both off nothing is in the way. Height 0
+  is the bottom of the lowest cube, or of the one that is clicked; a grid shows that surface.
+- **Undo and redo** in the photos, Ctrl+Z and Ctrl+Shift+Z: for placing and looks of the models, the measurements
+  and the marks.
+- **Your own models:** add a STEP, STL, 3MF or OBJ file with the + in the list, or drop it on the window. STL
+  and OBJ do not say their unit; Cubit takes millimetres and shows the size.
 - **Pointing at things:** mark places in a photo and write about them by their numbers, for example what
   is wrong with the model there.
 - **Measuring on photos:** distances, heights and angles between any places that two photos show.
@@ -111,7 +119,11 @@ someone who sets out to break it.
 | `shapes.py`, `picking.py` | The edges, faces and round parts of a model, its cuts, distances; what the pointer is at |
 | `tools3d.py`, `marks.py` | The measuring and cutting tools of the viewer, and what they draw over the model |
 | `gallery.py` | photos over the whole window, with room for tools |
-| `placing.py`, `overlay.py` | where a photo was taken from and a model stands in it, and the model drawn over the photo |
+| `placing.py`, `standing.py` | where a photo was taken from and a model stands in it, and one model drawn over the photos |
+| `overlay.py`, `modellist.py` | the tool for the models over the photos, and their list |
+| `moving.py`, `turning.py`, `handles.py` | the arrows and the rings: where they are and how far they were pulled, and drawing them |
+| `history.py` | undo and redo for the tools over the photos |
+| `importing.py` | adding the user's own models |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
 | `onphoto.py`, `beside.py`, `takenlist.py` | measuring on photos: the tool, the second photo beside, the list of measurements |
 | `measuring.py`, `room.py` | what is being measured and what has been, and the script `scene.py` that knows where the photos were taken from |

@@ -4,6 +4,7 @@
       project.json   name, times, the agent and the id of its conversation
       chat.jsonl     the messages, one JSON object a line
       photos/        the photos as they were given, never changed
+      models/        the user's own models, and a 3MF to show beside each of another kind
       work/          the agent's scratch: crops, measurements, scripts
       results/       what the agent hands over; the chat shows it
 
@@ -24,13 +25,14 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 from .paths import projects_dir
 
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"}
 _LIST_ITEM = re.compile(r"\s*([-*•]|\d+[.)])\s")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+ADDED_TYPES = {".step", ".stp", ".stl", ".3mf", ".obj"}  # models the user can add
 MODEL_TYPES = {".stl", ".3mf", ".step", ".stp", ".obj", ".sc", ".glb", ".dxf"}
 
 
@@ -39,11 +41,11 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:40] or "project"
 
 
-def free_name(folder: Path, name: str) -> str:
-    """`name`, or `name-2` and so on when it is taken in `folder`."""
+def free_name(folder: Path, name: str, *others: Path) -> str:
+    """`name`, or `name-2` and so on when it is taken in `folder` or the others."""
     stem, ext = os.path.splitext(name)
     candidate, n = name, 2
-    while (folder / candidate).exists():
+    while any((where / candidate).exists() for where in (folder, *others)):
         candidate, n = f"{stem}-{n}{ext}", n + 1
     return candidate
 
@@ -112,11 +114,30 @@ class Project:
     def add_photo(self, source: Path) -> str:
         """Copies a photo in byte for byte (the EXIF carries the focal length) and returns
         its path inside the project."""
-        folder = self.path / "photos"
+        return f"photos/{self._copy(source, 'photos').name}"
+
+    def add_model(self, source: Path) -> Path:
+        """Copies in a model of the user's. No result has its name: where a model stands is kept by the name."""
+        return self._copy(source, "models", self.path / "results")
+
+    def remove_model(self, model: Path) -> None:
+        """One of the user's, with the file it was made from and all that is known about its place."""
+        folder = self.path / "models"
+        if model.parent != folder:
+            return
+        source = folder / model.stem if Path(model.stem).suffix.lower() in ADDED_TYPES else model
+        for file in (model, source, self.path / "work" / f"{model.name}.placed.json"):
+            file.unlink(missing_ok=True)
+        kept = self.extra.get("stands")
+        if isinstance(kept, dict) and kept.pop(model.name, None) is not None:
+            self.save()
+
+    def _copy(self, source: Path, into: str, *others: Path) -> Path:
+        folder = self.path / into
         folder.mkdir(exist_ok=True)
-        name = free_name(folder, re.sub(r"[^\w.\- ]", "_", source.name))
-        shutil.copyfile(source, folder / name)
-        return f"photos/{name}"
+        copy = folder / free_name(folder, re.sub(r"[^\w.\- ]", "_", source.name), *others)
+        shutil.copyfile(source, copy)
+        return copy
 
     def _told(self, key: str) -> List[str]:
         """Files the messages speak of that are still there, each once, in the order of the chat."""
@@ -134,30 +155,54 @@ class Project:
         """The pictures among the results."""
         return [name for name in self._told("files") if Path(name).suffix.lower() in IMAGE_TYPES]
 
-    def stands(self, model: str) -> Dict[str, List[float]]:
-        """Where the user put a model in photos: the photo, and what placing.Stand holds."""
+    def models(self) -> List[str]:
+        """Those that can be shown over the photos. First the ones known to stand in them, of each kind the newest."""
+        def rank(name: str) -> Tuple[bool, float]:
+            return (self.path / "work" / f"{Path(name).name}.placed.json").is_file(), made[name][0]
+        made = {name: about for name, about in {**self.results(), **self._files("models")}.items() if Path(name).suffix.lower() == ".3mf"}
+        return sorted(made, key=rank, reverse=True)
+
+    def stands(self, model: str) -> Dict[str, Union[Dict, List[float]]]:
+        """Where the user put a model: what placing.Anchor writes, for all the photos under "" and for one
+        under its name. Before there were anchors, each photo had what placing.Stand holds, in a list."""
         kept = self.extra.get("stands")
         kept = kept.get(model) if isinstance(kept, dict) else None
         return dict(kept) if isinstance(kept, dict) else {}
 
-    def keep_stands(self, model: str, stands: Dict[str, List[float]]) -> None:
+    def keep_stands(self, model: str, stands: Dict[str, Union[Dict, List[float]]]) -> None:
         kept = self.extra.get("stands")
         self.extra["stands"] = {**(kept if isinstance(kept, dict) else {}), model: stands}
         self.save()
 
+    def shown(self) -> List[str]:
+        """The models the user last saw over the photos."""
+        kept = self.extra.get("shown")
+        return [name for name in kept if isinstance(name, str)] if isinstance(kept, list) else []
+
+    def keep_shown(self, models: List[str]) -> None:
+        if models != self.shown():
+            self.extra["shown"] = models
+            self.save()
+
     def has_stand(self, photo: str) -> bool:
+        """From the time before anchors."""
         kept = self.extra.get("stands")
-        return isinstance(kept, dict) and any(isinstance(of_model, dict) and photo in of_model for of_model in kept.values())
+        return isinstance(kept, dict) and any(isinstance(of_model, dict) and isinstance(of_model.get(photo), list) for of_model in kept.values())
 
     def zero(self, photo: str) -> str:
         """The cube whose bottom is height 0 in a photo, when the user chose one."""
+        return str(self.zeros().get(photo) or "")
+
+    def zeros(self) -> Dict[str, str]:
         kept = self.extra.get("zeros")
-        return str(kept.get(photo) or "") if isinstance(kept, dict) else ""
+        return dict(kept) if isinstance(kept, dict) else {}
+
+    def keep_zeros(self, zeros: Dict[str, str]) -> None:
+        self.extra["zeros"] = zeros
+        self.save()
 
     def keep_zero(self, photo: str, cube: str) -> None:
-        kept = self.extra.get("zeros")
-        self.extra["zeros"] = {**(kept if isinstance(kept, dict) else {}), photo: cube}
-        self.save()
+        self.keep_zeros({**self.zeros(), photo: cube})
 
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()
@@ -166,8 +211,11 @@ class Project:
 
     def results(self) -> Dict[str, Tuple[int, int]]:
         """Every file under results/ with its time and size, to tell what a turn made."""
+        return self._files("results")
+
+    def _files(self, folder: str) -> Dict[str, Tuple[int, int]]:
         out = {}
-        for item in sorted((self.path / "results").rglob("*")):
+        for item in sorted((self.path / folder).rglob("*")):
             if item.is_file() and not item.is_symlink() and not item.name.startswith(".") and not item.name.endswith((".part", ".bak")):
                 stat = item.stat()
                 out[str(item.relative_to(self.path))] = (stat.st_mtime_ns, stat.st_size)

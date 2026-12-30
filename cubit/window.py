@@ -5,20 +5,22 @@ from __future__ import annotations
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import agents, detect, settings as settings_store, toolbox
 from .chat import ChatView, day
 from .composer import Composer
-from .gallery import GalleryPage
+from .gallery import GalleryPage, Tool
 from .i18n import _
+from .importing import add_model
 from .onphoto import PhotoMeasure
 from .overlay import ModelTool
 from .pins import PinTool
 from .preferences import Preferences
-from .projects import Pin, Project, Store, split_question
+from .projects import ADDED_TYPES, Pin, Project, Store, split_question
+from .room import Rooms
 from .session import Session
 from .setup_dialog import SetupDialog, check
 from .toolbox import Status
@@ -189,7 +191,7 @@ class Window(Adw.ApplicationWindow):
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["area"], hexpand=True, vexpand=True)
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, vexpand=True)
         inner.append(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=64, css_classes=["accent"]))
-        inner.append(Gtk.Label(label=_("Drop the photos here"), css_classes=["title-2"]))
+        inner.append(Gtk.Label(label=_("Drop photos or models here"), css_classes=["title-2"]))
         area.append(inner)
         cover = Gtk.Box(css_classes=["drop"])
         cover.append(area)
@@ -209,8 +211,26 @@ class Window(Adw.ApplicationWindow):
             return False
         if not self.current:
             self.open(self._create(_("New project")))
-        self.composer.add_files(paths)
+        models = [path for path in paths if path.suffix.lower() in ADDED_TYPES]
+        others = [path for path in paths if path not in models]
+        if others:
+            self.composer.add_files(others)
+        if models:
+            self._add_models(models, show=not others)
         return True
+
+    def _add_models(self, models: List[Path], show: bool) -> None:
+        """Over the photos, or only into the project when there are none yet."""
+        project = self.current.project
+        photos = project.photos()
+        if photos and show:
+            self.look_at(project.path / photos[0])
+            self.views.get_visible_page().dropped(models)
+            return
+        for model in models:
+            def added(_made, trouble, name=model.name):
+                self.toast(f"{name}: {trouble}" if trouble else _("{name} is added").format(name=name))
+            add_model(project, model, added)
 
     # --- projects
     def _load(self) -> None:
@@ -313,7 +333,7 @@ class Window(Adw.ApplicationWindow):
         if self.views.get_visible_page() is self.main:  # not the second half of a double click
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure(project), self._pin_tool()] if path.parent.name == "photos" else []))
+            self.views.push(GalleryPage(among if path in among else [path], path, self._photo_tools() if path.parent.name == "photos" else []))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
@@ -322,11 +342,15 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            zero = Zero(project)
-            over = ModelTool(project, model, zero, self._find_place)
-            self.views.push(GalleryPage(photos, photos[0], [over, PhotoMeasure(project), self._pin_tool(over.shown)]))
+            self.views.push(GalleryPage(photos, photos[0], self._photo_tools(model)))
 
-    def _pin_tool(self, over: Callable[[], str] = lambda: "") -> PinTool:
+    def _photo_tools(self, model: Optional[Path] = None) -> List[Tool]:
+        project = self.current.project
+        rooms = Rooms(project.path / ".scene.json")
+        over = ModelTool(project, Zero(project, rooms), self._find_place, model)
+        return [over, PhotoMeasure(rooms), self._pin_tool(over.shown)]
+
+    def _pin_tool(self, over: Callable[[], str]) -> PinTool:
         def write() -> None:
             self.views.pop_to_page(self.main)
             self.composer.text.grab_focus()
@@ -366,6 +390,10 @@ class Window(Adw.ApplicationWindow):
         if session is self.current:
             self.composer.set_running(session.running)
             self.composer.set_asked(session.project.waiting)
+            page = self.views.get_visible_page()
+            for tool in page.tools if isinstance(page, GalleryPage) and not session.running else ():
+                if isinstance(tool, ModelTool):
+                    tool.offer()  # there may be a new one
         if not session.running and not self.is_active() and not self._closing:
             note = Gio.Notification.new(session.project.name)
             message = session.messages[-1]

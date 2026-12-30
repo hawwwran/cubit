@@ -11,7 +11,7 @@ from gi.repository import GLib
 
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
-from .placing import Spot
+from .placing import Shot, Spot, shots_of
 from .session import run_lines
 
 Side = Tuple[str, str]  # a cube and the name of one of its sides
@@ -28,26 +28,47 @@ class Room:
     def __init__(self, photos: List[Path], keep: Optional[Path], on_known: Callable[[], None]):
         self.photos = list(photos)
         self.known: Optional[bool] = None  # None while it is being worked out, False when that failed
+        self.step: Tuple[str, float] = ("", 0.)  # what it does before that, and what part of the work is done
         self.sizes: Dict[Path, Tuple[float, float]] = {}  # of the photos that can be used
         self.moved: List[Path] = []  # those where the cube stood elsewhere
         self.doubtful: List[Path] = []  # those where the cube is hard to read, with no other photo to help
         self.cubes: Dict[Path, Dict[str, Sides]] = {}
         self.surface: Optional[Side] = None  # what is measured on; at first what the lowest cube stands on
         self._grids: Dict[Tuple[Path, Side], Optional[List[List[Spot]]]] = {}
-        self._on_known, self._waiting = on_known, []
+        self.shots: Dict[Path, Shot] = {}  # of those that share more than the cube
+        self._told, self._waiting = [on_known], []
         script = toolbox_dir() / "measuring-cube" / "scripts" / "scene.py"
         few = {"OMP_NUM_THREADS": "4", "OPENBLAS_NUM_THREADS": "4"}
         self._process = run_lines(host_cmd([str(venv_python()), str(script), *map(str, self.photos), *(("--keep", str(keep)) if keep else ())], few), self._line, self._ended, talk=True)
 
+    def _on_known(self) -> None:
+        for told in list(self._told):
+            told()
+
+    def share(self, on_known: Callable[[], None]) -> None:
+        self._told.append(on_known)
+        if self.known is not None:
+            GLib.idle_add(lambda: on_known() and False)
+
+    @property
+    def usable(self) -> bool:
+        return bool(self._told) and self.known is not False
+
     def _line(self, line: str) -> None:
         answer = json.loads(line)
-        if self.known is None:
+        if self.known is None and "step" in answer:
+            self.step = answer["step"], answer["share"]
+            self._on_known()
+        elif self.known is None:
             self.sizes = {self.photos[i]: (float(size[0]), float(size[1])) for i, size in zip(answer["photos"], answer["sizes"])}
             self.moved = [self.photos[i] for i in answer["moved"]]
             self.doubtful = [self.photos[i] for i in answer["doubtful"]]
             self.cubes = {self.photos[int(i)]: {name: Sides({side: [tuple(p) for p in corners] for side, corners in cube["sides"].items()}, cube["front"])
                                                 for name, cube in cubes.items()} for i, cubes in answer["cubes"].items()}
             self.surface = tuple(answer["surface"]) if answer["surface"] else None
+            shots = shots_of([list(map(str, group)) for group in answer["together"]], answer["cameras"], answer["stands"], {i: list(cubes) for i, cubes in answer["cubes"].items()}) \
+                if answer["surface"] else {}
+            self.shots = {self.photos[int(i)]: shot for i, shot in shots.items()}
             self.known = True
             self._on_known()
         elif self._waiting:
@@ -99,9 +120,11 @@ class Room:
             self._ask({"grid": [self.photos.index(photo), *self.surface]}, known)
         return self._grids.get(key) or []
 
-    def close(self) -> None:
-        """Once its input ends, so does it."""
-        self._on_known = lambda: None
+    def close(self, on_known: Optional[Callable[[], None]] = None) -> None:
+        """Once its input ends, so does it. When it is shared, only for the one who is told by `on_known`."""
+        self._told = [told for told in self._told if told != on_known] if on_known else []
+        if self._told:
+            return
         self._waiting = [lambda _answer: None for _ in self._waiting]
         process, self._process = self._process, None
         if process:
@@ -111,3 +134,19 @@ class Room:
                 pass
             if self.known is None:
                 process.force_exit()  # still working it out, which would take a while
+
+
+class Rooms:
+    """The room of all the photos in the gallery, one for all its tools: working it out takes a while."""
+
+    def __init__(self, keep: Path):
+        self._keep = keep
+        self._room: Optional[Room] = None
+
+    def open(self, photos: List[Path], on_known: Callable[[], None]) -> Room:
+        """The caller closes it with the same `on_known`."""
+        if self._room and self._room.usable and self._room.photos == photos:
+            self._room.share(on_known)
+        else:
+            self._room = Room(photos, self._keep, on_known)
+        return self._room

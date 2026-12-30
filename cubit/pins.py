@@ -9,7 +9,7 @@ from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
 
 from gi.repository import Graphene, Gsk, Gtk
 
-from .gallery import Tool
+from .gallery import Tool, mode
 from .i18n import _
 from .marks import COLOR, HALO, rgba
 from .projects import Pin
@@ -89,7 +89,7 @@ class PinTool(Tool):
                  over: Callable[[], str] = lambda: ""):
         """`pins` belong to the message being written; `on_pins` gets them after every change and
         `on_write` goes there. `over` says which model is seen over the photo."""
-        super().__init__("mark-location-symbolic", _("Mark"), _("Mark a place to ask about (P)"))
+        super().__init__(mode("mark-location-symbolic", _("Mark"), _("Mark a place to ask about (P)")))
         self.project, self.pins = project, list(pins)
         self.on_pins, self.over = on_pins, over
         self.layer = Pins(13)
@@ -103,7 +103,7 @@ class PinTool(Tool):
         self.write = Gtk.Button(label=_("Write"), css_classes=["suggested-action"], valign=Gtk.Align.CENTER, focus_on_click=False,
                                 tooltip_text=_("Back to the chat, to write about the marks"))
         self.write.connect("clicked", lambda *_a: on_write())
-        top = Gtk.Box(spacing=10)
+        top = Gtk.Box(spacing=10, hexpand=True)
         for widget in (words, self.clear, self.write):
             top.append(widget)
         self.row.append(top)
@@ -161,6 +161,13 @@ class PinTool(Tool):
             return False
         return True
 
+    def state(self) -> Tuple[Pin, ...]:
+        return tuple(self.pins)
+
+    def restore(self, state: Tuple[Pin, ...]) -> None:
+        self._change(list(state))
+        self.button.set_active(True)
+
     def cancel(self) -> bool:
         self.button.set_active(False)
         return True
@@ -171,6 +178,7 @@ class PinTool(Tool):
         if self.layer.get_parent() is None:
             self.layer.frame = lambda: self.page and self.page.canvas.frame()
             self.page.add_layer(self.layer)
+        self.page.touched()
         self.layer.set_visible(self.active)
         self.layer.show(numbered(self.pins, self._here))
         self.clear.set_visible(bool(self.pins))

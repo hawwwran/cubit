@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Measures between places that the photos of a scene show.
   scene.py PHOTO... [--keep FILE]
-Works out where the photos were taken from (FILE keeps it for the next time) and prints a line about them.
+Works out where the photos were taken from (FILE keeps it for the next time) and prints lines {"step", "share": of the work
+that is done} meanwhile, then a line about the photos.
 Photos go by their order in the command, places by pixels after the EXIF rotation, sizes in mm and degrees:
   {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cube stood elsewhere, "doubtful": see cube.py,
-   "cubes": {photo: {cube: {"sides": {side: its corners}, "front": the sides seen}}, the nearest cube first}, "surface": [cube, side] that the lowest cube stands on}
+   "cubes": {photo: {cube: {"sides": {side: its corners}, "front": the sides seen}}, the nearest cube first}, "surface": [cube, side] that the lowest cube stands on,
+   "cameras": {photo: see cube.py, with "middle": how far its axis is from the middle of the photo}, "stands": {cube: as cube.py camera says it},
+   "together": groups of photos that share more than the cube; one of another place shares only that}
 Then every line of the input is answered with a line:
   {"find": [photo, x, y], "on": [cube, side] or null}
       -> {"sure": bool, "seen": [{"photo", "line": where it must be there, "spot": where it was found or null}],
@@ -21,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np, cv2
 import cube as C
 
-VERSION = 2
+VERSION = 3
 SWAY = 40.              # pixels the middle of a photo moves about: the phone shifts its lens to steady the picture
 SPREAD = 1.5            # the cameras are off by more than their fit says: sizes known beforehand asked for this much
 SAMPLES = 24            # sets of cameras that would fit the photos about as well
@@ -204,6 +207,7 @@ def examined(path):
 
 def solve(paths, say=lambda *_a: None):
     """-> what Scene is made of, or None"""
+    say('cubes', 0.)
     with ThreadPoolExecutor(4) as ex: S = dict(enumerate(ex.map(examined, paths)))
     S = {i: s for i, s in S.items() if s['cubes']}
     if not S: return None
@@ -213,29 +217,38 @@ def solve(paths, say=lambda *_a: None):
     ref = max(downs, key=lambda c: (len(downs[c]), max(s['cubes'][c]['px'] for s in S.values() if c in s['cubes']))); down = max(set(downs[ref]), key=downs[ref].count)
     W, Cm = C.chain(S, ref, down); at = sorted(Cm); cam, fsig = first_cameras(S, Cm, at); F = [np.zeros((0, 2))]*len(at); out = set()
     if len(at) > 1:
+        say('details', .1)
         with ThreadPoolExecutor(2) as ex: F = list(          # more at once would take gigabytes
             ex.map(lambda i: features(C.load(paths[i])[0]), at))
         pairs = neighbours(cam, np.mean([A[:3, 3] for A in W.values()], axis=0))
         with ThreadPoolExecutor(4) as ex: wrong = [p for p, bad in zip(pairs, ex.map(lambda p: moved(cam, F, *p), pairs)) if bad]
         while wrong:
             n = [i for p in wrong for i in p]; worst = max(set(n), key=lambda i: (n.count(i), i)); out.add(worst); wrong = [p for p in wrong if worst not in p]
-        say('features', [len(f[0]) for f in F], 'moved', out)
     if out:
         F = [f for n, f in enumerate(F) if n not in out]; out = {at[n] for n in out}; S = {i: s for i, s in S.items() if i not in out}; W, Cm = C.chain(S, ref, down); again = sorted(Cm); F = [f for i, f in zip([i for i in at if i not in out], F) if i in Cm]; at = again; cam, fsig = first_cameras(S, Cm, at)
     cubes = {c: (A[:3, :3], A[:3, 3]) for c, A in W.items()}; seen = [(n, c, np.concatenate([m['obj'] for m in v['ms']]), np.concatenate([m['img'] for m in v['ms']]), 1.) for n, i in enumerate(at) for c, v in S[i]['cubes'].items() if c in W]
     about = dict(at=at, moved=sorted(out), down={c: next(v['down'] for s in S.values() for q, v in s['cubes'].items() if q == c) if c != ref else down for c in cubes},
                  shown={i: [c for c in S[i]['cubes'] if c in cubes] for i in at}, doubtful=at if len(at) < 2 and all(C.doubtful(v) for v in S[at[0]]['cubes'].values()) else [])
-    if len(at) < 2: cam, X, cubes, others = adjust(cam, [], seen, cubes, fsig); return dict(about, cam=cam, cubes=cubes, others=others, X=X)
+    if len(at) < 2: cam, X, cubes, others = adjust(cam, [], seen, cubes, fsig); return dict(about, together=[at], cam=cam, cubes=cubes, others=others, X=X)
     pairs = neighbours(cam, np.mean([t for _, t in cubes.values()], axis=0)); near = {}
-    for tol in (30., 8., 4.):
+    for tol, share in ((30., .2), (8., .6), (4., .9)):          # the share as it came out for seven photos
+        say('cameras', share)
         def match(p):
             # kept only once the cameras are nearly right and few pairs are near the lines: in all they take gigabytes
             found = near.get(p) or alike(cam, F, *p, 8*tol)
             if tol == 8: near[p] = found
             return matches(cam, F, *p, tol, found)
         with ThreadPoolExecutor(4) as ex: M = dict(zip(pairs, ex.map(match, pairs)))
-        tr = tracks(M, F, cam, tol); cam, X, cubes, others = adjust(cam, tr, seen, cubes, fsig); say(tol, {k: len(m[0]) for k, m in M.items()}, len(tr), 'f', cam.f.round(), 'k', cam.k.round(4))
-    return dict(about, cam=cam, cubes=cubes, others=others, X=X)
+        tr = tracks(M, F, cam, tol); cam, X, cubes, others = adjust(cam, tr, seen, cubes, fsig)
+    return dict(about, together=[[at[n] for n in g] for g in together(tr, len(at))], cam=cam, cubes=cubes, others=others, X=X)
+
+def together(tr, n, enough=40):
+    """groups of photos that enough features join, by their numbers"""
+    shared = np.zeros((n, n), int); group = list(range(n))
+    for ph, _, _ in tr:
+        for i, j in itertools.combinations(sorted(ph), 2): shared[i, j] += 1
+    for i, j in np.argwhere(shared >= enough): group = [group[i] if g == group[j] else g for g in group]
+    return [[i for i in range(n) if group[i] == g] for g in dict.fromkeys(group)]
 
 def neighbours(cam, middle, most=6):
     """pairs of photos to compare: every photo with those taken from the nearest directions"""
@@ -305,9 +318,9 @@ def candidates(cam, pics, i, x, j, near=12.):
 REACH = 3000.           # mm; the plane of a side is not known exactly further from its cube, and what is seen there is hardly in it
 READ = 2.               # px, how exactly a place is found
 class Scene:
-    def __init__(self, paths, at, moved, cam, cubes, others, X, down, shown, doubtful):
+    def __init__(self, paths, at, moved, cam, cubes, others, X, down, shown, doubtful, together):
         """`others`: cameras and cubes that would fit the photos about as well"""
-        self.at, self.moved, self.cam, self.cubes, self.others, self.X, self.down, self.shown, self.doubtful = at, moved, cam, cubes, others, X, down, shown, doubtful; self.pics = Pictures([paths[i] for i in at]); self.pool = ThreadPoolExecutor(min(8, os.cpu_count() or 2))
+        self.at, self.moved, self.cam, self.cubes, self.others, self.X, self.down, self.shown, self.doubtful, self.together = at, moved, cam, cubes, others, X, down, shown, doubtful, together; self.pics = Pictures([paths[i] for i in at]); self.pool = ThreadPoolExecutor(min(8, os.cpu_count() or 2))
 
     def ways(self, i, x):
         """the other photos, the best to look at first, with the line on which the place must be"""
@@ -339,7 +352,9 @@ class Scene:
                 if s in sides and (self.cam.eye(n)-m) @ w > 0: front.append(s)
             return dict(sides=sides, front=front)
         low = {c: self.side(self.cubes, c, s)[0][2] for c, s in self.down.items()}; name = next(c for c in low if low[c] < min(low.values())+20)
-        return dict(photos=self.at, sizes=self.cam.wh.tolist(), moved=self.moved, doubtful=self.doubtful, surface=[name, self.down[name]],
+        return dict(photos=self.at, sizes=self.cam.wh.tolist(), moved=self.moved, doubtful=self.doubtful, surface=[name, self.down[name]], together=self.together,
+                    cameras={i: dict(C.camera(self.cam.f[l := self.cam.lens[n]], self.cam.R[n], self.cam.t[n], self.cam.wh[n].tolist(), self.cam.k[l]), middle=(self.cam.mids[n]-(self.cam.wh[n]-1)/2).round(2).tolist()) for n, i in enumerate(self.at)},
+                    stands={c: C.standing(c, self.down[c], R, t) for c, (R, t) in self.cubes.items()},
                     cubes={i: {c: one(n, c) for c in sorted(self.shown[i], key=lambda c: np.linalg.norm(self.cubes[c][1]-self.cam.eye(n)))} for n, i in enumerate(self.at)})
 
     def grid(self, i, name, side, reach=6, step=100.):
@@ -369,8 +384,8 @@ class Scene:
         return len(k) >= 3 and bool((d < -2*give).all() or (d > 2*give).all())
 
     def agreed(self, i, x, photos, hits):
-        """What the windows and photos agree on. Sure only when nothing else comes close: beside an edge
-        the wall behind it is as good an answer as the thing itself."""
+        """What the windows and photos agree on. Sure only when nothing else comes close and the windows on
+        all sides of the place say so: at the corner of a thing most of them see the wall behind it."""
         if not hits: return False, {}
         e, d = self.cam.eye(i), self.cam.rays(i, x[None])[0]; P = np.array([[self.cam.pixel(j, e+h[1]*d[None])[0][0] for j in photos] for h in hits]); of = np.array([h[0] for h in hits])
         w = np.array([max(0, h[3]-.8)*5*np.clip(h[4]/.1, 0, 1) for h in hits]); same = np.nan_to_num(np.linalg.norm(P[:, None]-P[None], axis=3), nan=0.).max(2) < 20
@@ -381,13 +396,14 @@ class Scene:
             by = {}
             for r in np.flatnonzero(same[q] & use & (w > 0)): by.setdefault(int(of[r]), []).append(r)
             return {j: hits[max(r, key=lambda n: w[n])][2].round(1).tolist() for j, r in by.items() if w[r].sum() > .1}
+        def around(q, use): return {hits[r][5] % 5 for r in np.flatnonzero(same[q] & use & (w > 0))} >= {1, 2, 3, 4}
         everything = np.ones(len(hits), bool); q, full, rival = top(everything); found = spots(q, everything)
-        if len(found) > 1 and full > 3 and rival < .3*full: return True, found
-        alone = {}
+        if len(found) > 1 and full > 3 and rival < .3*full: return around(q, everything), found
+        alone, most = {}, 0.
         for j in set(of.tolist()):
             q, own, second = top(of == j)
-            if own > 4 and second < .15*own and (w[~same[q] & (of != j)].sum() < .5*own): return True, spots(q, of == j)
-            if own > 2 and second < .7*own: alone.update(spots(q, of == j))
+            if own > 4 and second < .15*own and (w[~same[q] & (of != j)].sum() < .5*own): return around(q, of == j), spots(q, of == j)
+            if own > max(2, most) and second < .7*own: alone, most = spots(q, of == j), own
         return False, alone
 
     @staticmethod
@@ -467,23 +483,23 @@ def digest(paths):
 def packed(cam, cubes): return dict({k: getattr(cam, k).tolist() for k in ('R', 't', 'f', 'k', 'lens', 'mids', 'wh')}, cubes={c: [R.tolist(), t.tolist()] for c, (R, t) in cubes.items()})
 def unpacked(d): return Cameras(**{k: v for k, v in d.items() if k != 'cubes'}), {c: (np.array(R), np.array(t)) for c, (R, t) in d['cubes'].items()}
 
-def opened(paths, keep):
+def opened(paths, keep, say=lambda *_a: None):
     key = digest(paths)
     try:
         with open(keep) as f: d = json.load(f)
         if d.pop('key') == key:
             cam, cubes = unpacked(d.pop('first')); return dict(d, cam=cam, cubes=cubes, others=[unpacked(o) for o in d['others']], X=np.array(d['X']).reshape(-1, 3), shown={int(i): c for i, c in d['shown'].items()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
-    s = solve(paths)
+    s = solve(paths, say)
     if s and keep:
         os.makedirs(os.path.dirname(os.path.abspath(keep)), exist_ok=True); part = f'{keep}.{os.getpid()}'
-        with open(part, 'w') as f: json.dump(dict({k: s[k] for k in ('at', 'moved', 'down', 'shown', 'doubtful')}, key=key, first=packed(s['cam'], s['cubes']), others=[packed(*o) for o in s['others']], X=s['X'].round(1).tolist()), f)
+        with open(part, 'w') as f: json.dump(dict({k: s[k] for k in ('at', 'moved', 'down', 'shown', 'doubtful', 'together')}, key=key, first=packed(s['cam'], s['cubes']), others=[packed(*o) for o in s['others']], X=s['X'].round(1).tolist()), f)
         os.replace(part, keep)
     return s
 
 def main():
-    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); a.add_argument('photos', nargs='+'); a.add_argument('--keep', default=''); a = a.parse_args(); s = opened(a.photos, a.keep)
-    say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); a.add_argument('photos', nargs='+'); a.add_argument('--keep', default=''); a = a.parse_args(); say = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
+    s = opened(a.photos, a.keep, lambda step, share: say(dict(step=step, share=share)))
     if not s: say(dict(photos=[], sizes=[], moved=[], doubtful=[], cubes={}, surface=None)); return
     scene = Scene(a.photos, **s); say(scene.about()); cv2.setNumThreads(1)
     for line in sys.stdin:

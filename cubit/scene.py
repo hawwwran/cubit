@@ -116,6 +116,24 @@ class _GL:
         getattr(self, f"Delete{kind}")(len(names), (c_uint * len(names))(*names))
 
 
+FURTHEST = 2.  # r in the shader above: from there on the bend stays the same
+STEP = .04  # how long a piece of a bent line may be, at the distance 1
+
+
+def bent(x: float, y: float, bend: float) -> Tuple[float, float]:
+    """Where a lens shows what would be at x, y, at the distance 1 and from its axis. The same as in the shader."""
+    more = 1 + bend * min(x * x + y * y, FURTHEST)
+    return x * more, y * more
+
+
+def unbent(x: float, y: float, bend: float) -> Tuple[float, float]:
+    flat = x, y
+    for _i in range(12 if bend else 0):
+        more = 1 + bend * min(flat[0] ** 2 + flat[1] ** 2, FURTHEST)
+        flat = x / more, y / more
+    return flat
+
+
 class Look(NamedTuple):
     """What the camera sees in a view of some size, in pixels from the upper left corner."""
     eye: Vector
@@ -125,6 +143,7 @@ class Look(NamedTuple):
     middle: Tuple[float, float]
     focus: float  # pixels per millimetre, one millimetre from the eye
     near: float  # what is closer to the eye, or behind it, has no place in the view
+    bend: float = 0.  # of the lens
 
     def ahead(self, point: Vector) -> bool:
         return -dot(add(point, self.eye, -1), self.toward) >= self.near
@@ -136,17 +155,25 @@ class Look(NamedTuple):
             if i and self.ahead(point) != self.ahead(points[i - 1]):
                 last = points[i - 1]
                 a, b = (-dot(add(p, self.eye, -1), self.toward) - self.near for p in (last, point))
-                parts[-1].append(self.project(add(last, add(point, last, -1), a / (a - b))))
+                parts[-1].append(self._flat(add(last, add(point, last, -1), a / (a - b))))
                 if b < 0:
                     parts.append([])
             if self.ahead(point):
-                parts[-1].append(self.project(point))
-        return [part for part in parts if len(part) > 1]
+                parts[-1].append(self._flat(point))
+        return [[self._shown(*place) for place in (_pieces(part) if self.bend else part)] for part in parts if len(part) > 1]
 
     def project(self, point: Vector) -> Tuple[float, float]:
+        return self._shown(*self._flat(point))
+
+    def _flat(self, point: Vector) -> Tuple[float, float]:
+        """At the distance 1, right and up from the axis, without the bend."""
         to = add(point, self.eye, -1)
         away = max(-dot(to, self.toward), self.near * .99)
-        return self.middle[0] + self.focus * dot(to, self.right) / away, self.middle[1] - self.focus * dot(to, self.up) / away
+        return dot(to, self.right) / away, dot(to, self.up) / away
+
+    def _shown(self, x: float, y: float) -> Tuple[float, float]:
+        x, y = bent(x, y, self.bend)
+        return self.middle[0] + self.focus * x, self.middle[1] - self.focus * y
 
     def pixel(self, point: Vector) -> float:
         """Millimetres in a pixel as far away as this point."""
@@ -154,11 +181,29 @@ class Look(NamedTuple):
 
     def onto(self, x: float, y: float, normal: Vector, point: Vector) -> Vector:
         """The place seen at x, y in the plane through the point."""
-        ray = unit(add(add(tuple(-t * self.focus for t in self.toward), self.right, x - self.middle[0]), self.up, self.middle[1] - y))
+        right, up = unbent((x - self.middle[0]) / self.focus, (self.middle[1] - y) / self.focus, self.bend)
+        ray = unit(add(add(tuple(-t for t in self.toward), self.right, right), self.up, up))
         slope = dot(ray, normal)
         if abs(slope) < 1e-4:
             return point
         return add(self.eye, ray, dot(add(point, self.eye, -1), normal) / slope)
+
+
+def _pieces(line: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """With more places along the line where the lens bends it."""
+    out = [line[0]]
+    for (ax, ay), (bx, by) in zip(line, line[1:]):
+        dx, dy = bx - ax, by - ay
+        long = math.hypot(dx, dy)
+        if long > STEP:
+            nearest = -(ax * dx + ay * dy) / long ** 2
+            half = math.sqrt(max(0., FURTHEST - (ax + nearest * dx) ** 2 - (ay + nearest * dy) ** 2)) / long
+            first, last = max(0., nearest - half), min(1., nearest + half)
+            count = math.ceil((last - first) * long / STEP)
+            shares = [first + (last - first) * i / count for i in range(count + 1)] if count > 0 else []
+            out += [(ax + share * dx, ay + share * dy) for share in shares if 0 < share < 1]
+        out.append((bx, by))
+    return out
 
 
 class Camera:

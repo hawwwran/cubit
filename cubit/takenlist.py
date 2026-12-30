@@ -15,10 +15,9 @@ KINDS = {"distance": _("Distance"), "height": _("Height"), "angle": _("Angle")}
 
 class TakenList(Gtk.Box):
     def __init__(self, on_point: Callable[[Optional[Taken]], None], on_choose: Callable[[Taken], None], on_remove: Callable[[Taken], None], on_clear: Callable[[], None]):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["taken"])
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["listing"])
         self.on_point, self.on_choose, self.on_remove = on_point, on_choose, on_remove
-        self._low = False
-        head = self.head = Gtk.Box(spacing=8)
+        head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=_("Measurements"), xalign=0, hexpand=True, css_classes=["heading"]))
         self.clear = Gtk.Button(icon_name="edit-clear-all-symbolic", tooltip_text=_("Remove the measurements"), css_classes=["flat"], focus_on_click=False)
         self.clear.connect("clicked", lambda *_a: on_clear())
@@ -27,7 +26,7 @@ class TakenList(Gtk.Box):
         self.empty = Gtk.Label(label=_("What you measure will be listed here."), xalign=0, wrap=True, css_classes=["caption", "dim-label"])
         self.append(self.empty)
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.scroll = Gtk.ScrolledWindow(child=self.rows, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        self.scroll = Gtk.ScrolledWindow(child=self.rows, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, vexpand=True)
         self.append(self.scroll)
         self._shown: Dict[Taken, Gtk.Widget] = {}
         self._fresh = False  # a row was added and is not in sight yet
@@ -37,12 +36,6 @@ class TakenList(Gtk.Box):
         if self._fresh and rows.get_upper() > rows.get_page_size() > 0:
             self._fresh = False
             GLib.idle_add(lambda: rows.set_value(rows.get_upper()))
-
-    def low(self, low: bool) -> None:
-        """Little room: two rows at once."""
-        self._low = low
-        self.scroll.set_max_content_height(72 if low else 2000)
-        self.scroll.set_vexpand(not low)
 
     def show(self, done: List[Taken], chosen: Optional[Taken]) -> None:
         for taken in [t for t in self._shown if t not in done]:
@@ -57,12 +50,17 @@ class TakenList(Gtk.Box):
             row.number.set_label(str(number))
             row.value.set_label(taken.text or "…")
             row.kind.set_label(KINDS[taken.kind])
-            row.pick.set_tooltip_text(_("Right if its places lie on the surface") if taken.assumed else _("Highlight it in the photos"))
+            row.pick.set_tooltip_text(self._means(taken))
             (row.add_css_class if taken is chosen else row.remove_css_class)("chosen")
         self.empty.set_visible(not done)
-        self.head.set_visible(not self._low or len(done) > 1)
         self.scroll.set_visible(bool(done))
         self.clear.set_visible(bool(done))
+
+    @staticmethod
+    def _means(taken: Taken) -> str:
+        if not taken.assumed:
+            return _("Highlight it in the photos")
+        return _("Right if the marks are on the same things in both photos") if any(end.guessed for end in taken.ends) else _("Right if its places lie on the surface")
 
     def _row(self, taken: Taken) -> Gtk.Widget:
         row = _Row()

@@ -12,12 +12,13 @@ import statistics
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from .scene import Look
+from .scene import Look, bent, unbent
 from .shapes import Vector, add, dot, unit
 
 Rows = Tuple[Vector, Vector, Vector]
 Spot = Tuple[float, float]
 Rect = Tuple[float, float, float, float]  # x, y, width, height
+UPRIGHT: Rows = (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)
 
 
 def _numbers(values, count: int) -> Tuple[float, ...]:
@@ -40,12 +41,45 @@ class Place(NamedTuple):
         return add(tuple(dot(row, point) for row in self.turn), self.shift)
 
 
+def product(a: Rows, b: Rows) -> Rows:
+    return tuple(tuple(dot(row, column) for column in zip(*b)) for row in a)
+
+
+class Body(NamedTuple):
+    """The shape of a model as far as it matters for how it stands."""
+    low: Vector
+    high: Vector
+    feet: Tuple[Vector, ...]  # places far out in every direction, of which some touch the floor
+
+    @classmethod
+    def box(cls, low: Vector, high: Vector) -> Body:
+        return cls(tuple(low), tuple(high), tuple((x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])))
+
+    @classmethod
+    def of(cls, model) -> Body:
+        """From a mesh.Model. The furthest vertex each way is enough, and quick to turn when there are many."""
+        middle, far = [(a + b) / 2 for a, b in zip(model.low, model.high)], {}
+        for vertex in model.vertices:
+            x, y, z = vertex[0] - middle[0], vertex[1] - middle[1], vertex[2] - middle[2]
+            away = x * x + y * y + z * z
+            most = max(abs(x), abs(y), abs(z)) or 1.
+            way = round(8 * x / most), round(8 * y / most), round(8 * z / most)
+            if away >= far.get(way, (0.,))[0]:
+                far[way] = away, tuple(vertex)
+        return cls(tuple(model.low), tuple(model.high), tuple(vertex for _away, vertex in far.values()))
+
+    @property
+    def middle(self) -> Vector:
+        return tuple((a + b) / 2 for a, b in zip(self.low, self.high))
+
+
 class Stand(NamedTuple):
-    """Where a person put a model: the middle of its base, and its turn in degrees."""
+    """Where a person put a model: its middle, its turn in degrees, and how high its lowest point is."""
     x: float = 0.
     y: float = 0.
     turn: float = 0.
     lift: float = 0.
+    tilt: Rows = UPRIGHT  # before the turn
 
     @classmethod
     def read(cls, values) -> Optional[Stand]:
@@ -54,30 +88,44 @@ class Stand(NamedTuple):
         except (ValueError, TypeError):
             return None
 
-    def place(self, low: Vector, high: Vector) -> Place:
+    def place(self, body: Body) -> Place:
         c, s = math.cos(math.radians(self.turn)), math.sin(math.radians(self.turn))
-        turn = (c, -s, 0.), (s, c, 0.), (0., 0., 1.)
-        base = (low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]
-        return Place(turn, add((self.x, self.y, self.lift), tuple(dot(row, base) for row in turn), -1))
+        turn = product(((c, -s, 0.), (s, c, 0.), (0., 0., 1.)), self.tilt)
+        middle, up = body.middle, turn[2]
+        return Place(turn, (self.x - dot(turn[0], middle), self.y - dot(turn[1], middle), self.lift - min(dot(up, foot) for foot in body.feet)))
 
-    def footprint(self, low: Vector, high: Vector, level: float) -> List[Vector]:
-        """The corners of what the model covers, at this height."""
-        place = self.place(low, high)
-        return [(*place.out((x, y, low[2]))[:2], level) for x, y in ((low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1]))]
+    def footprint(self, body: Body, level: float) -> List[Vector]:
+        """Around what the model covers, at this height."""
+        place = self.place(body)
+        return [(x, y, level) for x, y in _around([place.out(foot)[:2] for foot in body.feet])]
+
+
+def _around(points: Sequence[Spot]) -> List[Spot]:
+    """The corners of the hull, one way around."""
+    points, out = sorted(set(points)), []
+    for way in (points, points[::-1]):
+        side: List[Spot] = []
+        for p in way:
+            while len(side) > 1 and (side[-1][0] - side[-2][0]) * (p[1] - side[-2][1]) <= (side[-1][1] - side[-2][1]) * (p[0] - side[-2][0]):
+                side.pop()
+            side.append(p)
+        out += side[:-1]
+    return out
 
 
 class Camera(NamedTuple):
     """A point p of the world is at q = turn · p + shift for the camera, which looks along z with
-    y down, and at focus · q / z from the middle of the photo."""
+    y down, and at focus · q / z from `center`."""
     size: Tuple[float, float]
     focus: float
     bend: float  # of the lens: m · (1 + bend · |m|²)
     turn: Rows
     shift: Vector
+    middle: Spot = (0., 0.)  # how far its axis is from the middle of the photo
 
     @classmethod
     def read(cls, data: Dict) -> Camera:
-        camera = cls(_numbers(data["size"], 2), float(data["f"]), float(data["k1"]), _rows(data["R"]), _numbers(data["t"], 3))
+        camera = cls(_numbers(data["size"], 2), float(data["f"]), float(data["k1"]), _rows(data["R"]), _numbers(data["t"], 3), _numbers(data.get("middle", (0, 0)), 2))
         if min(camera.size) <= 0 or not 0 < camera.focus < math.inf or not math.isfinite(camera.bend):
             raise ValueError("not a camera")
         return camera
@@ -93,17 +141,22 @@ class Camera(NamedTuple):
         return self._replace(shift=add(self.shift, tuple(level * row[2] for row in self.turn)))
 
     @property
+    def center(self) -> Spot:
+        return (self.size[0] - 1) / 2 + self.middle[0], (self.size[1] - 1) / 2 + self.middle[1]
+
+    @property
     def eye(self) -> Vector:
         return tuple(-dot(column, self.shift) for column in zip(*self.turn))
 
-    # --- places in the photo, in its pixels; the bend of the lens is left out
+    # --- places in the photo, in its pixels
     def _ray(self, spot: Spot) -> Vector:
-        x, y = ((p - (size - 1) / 2) / self.focus for p, size in zip(spot, self.size))
+        x, y = unbent(*((p - center) / self.focus for p, center in zip(spot, self.center)), self.bend)
         return unit(tuple(dot((x, y, 1.), column) for column in zip(*self.turn)))
 
     def spot(self, point: Vector) -> Spot:
         x, y, z = add(tuple(dot(row, point) for row in self.turn), self.shift)
-        return self.focus * x / z + (self.size[0] - 1) / 2, self.focus * y / z + (self.size[1] - 1) / 2
+        x, y = bent(x / z, y / z, self.bend)
+        return self.focus * x + self.center[0], self.focus * y + self.center[1]
 
     def ground(self, spot: Spot, level: float = 0.) -> Optional[Vector]:
         """The place on the floor (or table) seen there, or this high above it; None at the horizon and above it."""
@@ -119,10 +172,12 @@ class Cube(NamedTuple):
     edge: float
     doubtful: bool
     levels: Tuple[float, ...]  # where its bottom may as well be, for each of Shot.others
+    down: str = ""  # the side it stands on; `turn` can be compared only between photos where that is the same
 
     @classmethod
     def read(cls, data: Dict) -> Cube:
-        return cls(_numbers(data["base"], 3), float(data["turn"]), float(data["edge"]), bool(data["doubtful"]), _numbers(data["levels"], len(data["levels"])))
+        levels = data.get("levels", ())
+        return cls(_numbers(data["base"], 3), float(data["turn"]), float(data["edge"]), bool(data.get("doubtful")), _numbers(levels, len(levels)), str(data["down"]))
 
     def corners(self, height: float) -> List[Vector]:
         """The four of its square this high above its bottom."""
@@ -161,6 +216,7 @@ class Shot(NamedTuple):
     others: Tuple[Camera, ...] = ()  # where the camera may as well have been
     doubtful: bool = False  # seen from one side only, or tiny: it may even be tilted the other way
     cubes: Dict[str, Cube] = {}  # the clearest first
+    unseen: Dict[str, Cube] = {}  # known from other photos
 
     @classmethod
     def read(cls, output: str) -> Optional[Shot]:
@@ -187,6 +243,60 @@ class Shot(NamedTuple):
                              doubtful=self.doubtful or cube.doubtful)
 
 
+class Anchor(NamedTuple):
+    """Where a model stands beside a cube: the same in every photo of the place."""
+    cube: str
+    down: str
+    stand: Stand  # from the middle of the bottom of the cube, along its sides
+
+    @classmethod
+    def at(cls, stand: Stand, name: str, cube: Cube) -> Anchor:
+        """The lift is above the bottom of this cube."""
+        x, y = _turned(stand.x - cube.base[0], stand.y - cube.base[1], -cube.turn)
+        return cls(name, cube.down, stand._replace(x=x, y=y, turn=stand.turn - cube.turn))
+
+    def within(self, shot: Shot, level: float) -> Optional[Stand]:
+        """In that photo, the lift above `level`; None when the cube is not there, or was turned over."""
+        cube = shot.cubes.get(self.cube) or shot.unseen.get(self.cube)
+        if not cube or cube.down != self.down:
+            return None
+        x, y = _turned(self.stand.x, self.stand.y, cube.turn)
+        return self.stand._replace(x=x + cube.base[0], y=y + cube.base[1], turn=(self.stand.turn + cube.turn + 180) % 360 - 180,
+                                   lift=self.stand.lift + cube.base[2] - level)
+
+    @classmethod
+    def read(cls, data) -> Optional[Anchor]:
+        try:
+            stand = Stand(*_numbers(data["at"], 4), _rows(data["tilt"]))
+            return cls(str(data["cube"]), str(data["down"]), stand)
+        except (ValueError, TypeError, LookupError):
+            return None
+
+    def write(self) -> Dict:
+        return {"cube": self.cube, "down": self.down, "at": [round(v, 4) for v in self.stand[:4]], "tilt": [[round(v, 12) for v in row] for row in self.stand.tilt]}
+
+
+def _turned(x: float, y: float, angle: float) -> Spot:
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    return c * x - s * y, s * x + c * y
+
+
+def seen_the_same(stand: Stand, old: Camera, level: float, new: Camera, new_level: float) -> Optional[Stand]:
+    """Where it must stand for a better known camera to look as it did for the old one."""
+    c, s = math.cos(math.radians(stand.turn)), math.sin(math.radians(stand.turn))
+    spots = (old.spot((stand.x + a * c, stand.y + a * s, level + stand.lift)) for a in (0., 50.))
+    one, two = (new.ground(spot, new_level + stand.lift) for spot in spots)
+    return stand._replace(x=one[0], y=one[1], turn=math.degrees(math.atan2(two[1] - one[1], two[0] - one[0]))) if one and two else None
+
+
+def shots_of(together: List[List[str]], cameras: Dict[str, Dict], stands: Dict[str, Dict], shown: Dict[str, List[str]]) -> Dict[str, Shot]:
+    """What scene.py says of the photos that hang together; it knows their cameras better than one photo does."""
+    cubes = {name: Cube.read(cube) for name, cube in stands.items()}
+    return {photo: Shot(Camera.read(cameras[photo]), cubes={name: cubes[name] for name in shown[photo]},
+                        unseen={name: cube for name, cube in cubes.items() if name not in shown[photo]})
+            for group in together if len(group) > 1 for photo in group}
+
+
 class View:
     """What a camera sees, for a widget in which the photo lies in some rectangle.
     Stands in for scene.Camera."""
@@ -209,20 +319,23 @@ class View:
         """Pixels of the widget per pixel of the photo."""
         return self.frame[2] / self.camera.size[0]
 
-    def look(self, _width: int = 0, _height: int = 0) -> Look:
-        """Without the bend of the lens, which only a camera out of `solve` has."""
-        right, down, ahead = self.camera.turn
+    @property
+    def _center(self) -> Spot:
         x, y, w, h = self.frame
-        return Look(self.camera.eye, right, tuple(-c for c in down), tuple(-c for c in ahead), (x + w / 2, y + h / 2), self.camera.focus * self.scale, self.near)
+        return x + w / 2 + self.camera.middle[0] * self.scale, y + h / 2 + self.camera.middle[1] * self.scale
+
+    def look(self, _width: int = 0, _height: int = 0) -> Look:
+        right, down, ahead = self.camera.turn
+        return Look(self.camera.eye, right, tuple(-c for c in down), tuple(-c for c in ahead), self._center, self.camera.focus * self.scale, self.near, self.bend)
 
     def matrices(self, width: float, height: float):
         """View and projection, column by column, for a widget of this size."""
         rows = self.camera.turn[0], tuple(-c for c in self.camera.turn[1]), tuple(-c for c in self.camera.turn[2])
         shift = self.camera.shift[0], -self.camera.shift[1], -self.camera.shift[2]
         view = [c for column in range(3) for c in (*(row[column] for row in rows), 0.)] + [*shift, 1.]
-        x, y, w, h = self.frame
+        x, y = self._center
         long, near, far = 2 * self.camera.focus * self.scale, self.near, self.far
-        return view, [long / width, 0, 0, 0, 0, long / height, 0, 0, 1 - 2 * (x + w / 2) / width, 2 * (y + h / 2) / height - 1,
+        return view, [long / width, 0, 0, 0, 0, long / height, 0, 0, 1 - 2 * x / width, 2 * y / height - 1,
                       (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]
 
 

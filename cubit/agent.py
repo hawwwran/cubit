@@ -21,6 +21,7 @@ Read {skill}/SKILL.md and {skill}/references/geometry.md. They explain the cubes
 # Your folder
 The current directory is the project:
 - photos/ holds the originals. Never change them.
+- models/, when it is there, holds models the user added, and for those of another kind a 3MF beside them that the app shows. Never change them.
 - work/ is yours: crops, project JSON for `solve`, scripts, notes. Keep work/measurements.md up to date with the points and dimensions found, so later turns can build on it.
 - results/ is what the user receives. The app shows every file you put there in the chat: pictures inline, 3MF models in a 3D view with their colours, others as cards with a save button. Put only finished files there, with clear names in the user's language, and no drafts.
 

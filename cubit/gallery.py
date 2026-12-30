@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
+from .history import History, Step
 from .i18n import _
 from .widgets import load_texture, open_file, save_copy
 
@@ -26,6 +27,9 @@ class Hand:
         return False
 
     def pull(self, dx: float, dy: float) -> None: ...
+
+    def release(self) -> None:
+        """What was grabbed is let go."""
 
 
 class Canvas(Gtk.Widget):
@@ -165,6 +169,8 @@ class Canvas(Gtk.Widget):
         if not self._dragging and gesture.get_current_button() <= 1:
             _found, left, top = gesture.get_start_point()
             self.hand.click(left + x, top + y)
+        if self._pulling:
+            self.hand.release()
         self._dragging = self._pulling = False
 
     def _pressed(self, _gesture, count: int, x: float, y: float) -> None:
@@ -181,19 +187,36 @@ class Canvas(Gtk.Widget):
         self._pinched = scale
 
 
-class Tool(Hand):
-    """Something to do with the photos: a button over them, and a row below while it is on."""
-    alone = False  # it needs the pointer, which only one tool can have
+WIDE = 900  # pixels, a page with room for the list beside the photo
 
-    def __init__(self, icon: str, label: str, tip: str):
+
+def mode(icon: str, label: str, tip: str) -> Gtk.ToggleButton:
+    button = Gtk.ToggleButton(child=Adw.ButtonContent(icon_name=icon, label=label), tooltip_text=tip, css_classes=["flat"], focus_on_click=False)
+    button.label = label
+    return button
+
+
+class Tool(Hand):
+    """Something to do with the photos: a button in the bar at the top, or more of them for its ways of
+    working, of which one is on in the whole bar; below them a row; and something in the panel on the side."""
+    alone = False  # it needs every click
+    always = False  # gets the pointer also while no tool is on
+
+    def __init__(self, *buttons: Gtk.ToggleButton):
         self.page: Optional[GalleryPage] = None
-        self.button = Gtk.ToggleButton(child=Adw.ButtonContent(icon_name=icon, label=label), tooltip_text=tip, focus_on_click=False)
-        self.row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.extra: List[Gtk.Widget] = []  # more buttons, after those of all the tools
+        self.buttons, self.button = buttons, buttons[0]
+        self.row = Gtk.Box(spacing=12)
+        self.aside: Optional[Gtk.Widget] = None
+        self.extra: List[Gtk.Widget] = []  # more buttons, at the end of the bar
 
     @property
     def active(self) -> bool:
-        return self.button.get_active()
+        return any(button.get_active() for button in self.buttons)
+
+    @property
+    def open(self) -> bool:
+        """Its row has something to offer."""
+        return self.active
 
     def refresh(self) -> None:
         """Another photo, or the same one elsewhere on the screen, or the tool was turned on or off."""
@@ -205,6 +228,22 @@ class Tool(Hand):
         """Takes one step back; False when there is none."""
         return False
 
+    def state(self) -> Any:
+        """What undo goes back to, see history.py."""
+
+    def restore(self, state: Any) -> None: ...
+
+    @property
+    def unfinished(self) -> bool:
+        """Something is half done, and undo first takes `step_back` in it."""
+        return False
+
+    def step_back(self) -> None: ...
+
+    def dropped(self, _paths: List[Path]) -> bool:
+        """Files let go over the photo; False when they are not for this tool."""
+        return False
+
     def close(self) -> None:
         self.page = None
 
@@ -214,6 +253,9 @@ class GalleryPage(Adw.NavigationPage, Hand):
         super().__init__(title=first.name)
         self.photos, self.index, self.tools = photos, photos.index(first), tools
         self._closed = self._whole = False
+        self._held: Optional[Tool] = None  # it is being pulled
+        self.history = History(tools)
+        self._watch, self._seen = 0, None  # until what the user changes stays the same for a moment
         header = Adw.HeaderBar()
         self.title = Adw.WindowTitle()
         header.set_title_widget(self.title)
@@ -241,20 +283,24 @@ class GalleryPage(Adw.NavigationPage, Hand):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.desk = Gtk.Box(homogeneous=True, spacing=2, hexpand=True, css_classes=["gallery"])
         self.desk.append(self.stage)
-        self.column = Gtk.Box(width_request=290, hexpand=False, css_classes=["column"], visible=False)  # for a tool, when there is room
-        work = Gtk.Box()
-        work.append(self.desk)
-        work.append(self.column)
-        content.append(work)
-        content.append(self._panel())
+        content.append(self.desk)
         content.append(self._strip())
-        view = Adw.ToolbarView(content=content)
+        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, css_classes=["column"])
+        self.split = Adw.OverlaySplitView(content=content, sidebar=self.side, sidebar_position=Gtk.PackType.END, show_sidebar=bool(tools), min_sidebar_width=290,
+                                          max_sidebar_width=290, enable_show_gesture=False, enable_hide_gesture=False)
+        view = Adw.ToolbarView(content=self.split)
         view.add_top_bar(header)
+        if tools:
+            view.add_top_bar(self._bar())
         self.set_child(view)
 
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._key)
         self.add_controller(keys)
+        if tools:
+            target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+            target.connect("drop", self._dropped)
+            self.add_controller(target)
         self.connect("shown", lambda *_a: self.canvas.grab_focus())
         self.connect("hidden", self._hidden)
         self.go(self.index)
@@ -263,18 +309,67 @@ class GalleryPage(Adw.NavigationPage, Hand):
     def photo(self) -> Path:
         return self.photos[self.index]
 
-    def _panel(self) -> Gtk.Widget:
-        bar = Gtk.Box(spacing=6, halign=Gtk.Align.START, valign=Gtk.Align.START, css_classes=["over"], visible=bool(self.tools))
-        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["tools"], visible=False)
+    def _bar(self) -> Gtk.Widget:
+        """All the tools, and below them what the one that is on offers. That line is always there, so the photo stays where it is."""
+        self.line = Gtk.Box(spacing=4)
+        self._modes: List[Gtk.ToggleButton] = []
         for tool in self.tools:
             tool.page = self
-            bar.append(tool.button)
-            self.panel.append(tool.row)
-            tool.button.connect("toggled", self._toggled, tool)
+            for button in tool.buttons:
+                self._modes.append(button)
+                self.line.append(button)
+                button.connect("toggled", self._toggled)
+            if tool.aside:
+                self.side.append(tool.aside)
+            if tool is not self.tools[-1]:
+                self.line.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, css_classes=["spacer"]))
+        self.line.append(Gtk.Box(hexpand=True))
+        self.undoing, self.redoing = (Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["flat"], focus_on_click=False, sensitive=False)
+                                      for icon, tip in (("edit-undo-symbolic", _("Undo (Ctrl+Z)")), ("edit-redo-symbolic", _("Redo (Ctrl+Shift+Z)"))))
+        self.undoing.connect("clicked", lambda *_a: self.undo())
+        self.redoing.connect("clicked", lambda *_a: self.redo())
+        self.line.append(self.undoing)
+        self.line.append(self.redoing)
         for widget in (widget for tool in self.tools for widget in tool.extra):
-            bar.append(widget)
-        self.stage.add_overlay(bar)
-        return Adw.Clamp(maximum_size=480, child=self.panel, css_classes=["strip"])
+            self.line.append(widget)
+        listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Models and measurements"))
+        self.split.bind_property("show-sidebar", listed, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        self.line.append(listed)
+        self.idle = Gtk.Label(label=_("Click a model in the photo or in the list to change it, or choose what to do."), xalign=0, wrap=True, css_classes=["dim-label"])
+        self.offer = Gtk.Box(css_classes=["offer"])
+        for widget in (self.idle, *(tool.row for tool in self.tools)):
+            widget.set_hexpand(True)
+            self.offer.append(widget)
+        bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["bar"])
+        bar.append(self.line)
+        bar.append(self.offer)
+        self.wide: Optional[bool] = None
+        return bar
+
+    def _fit(self) -> None:
+        """The bar and the panel as wide as there is room for."""
+        wide = self.get_width() >= WIDE
+        if self.tools and wide != self.wide:
+            self.wide = wide
+            self.split.set_collapsed(not wide)
+            for tool in self.tools:
+                tool.row.set_orientation(Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL)
+                tool.row.set_spacing(16 if wide else 6)
+            self.line.set_spacing(4 if wide else 0)
+            (self.line.remove_css_class if wide else self.line.add_css_class)("tight")
+            self._name_modes()
+
+    def _name_modes(self) -> None:
+        """Where there is little room, only the one that is on has its name."""
+        for button in self._modes:
+            button.get_child().set_label(button.label if self.wide or button.get_active() else "")
+
+    def _dropped(self, _target, files, _x, _y) -> bool:
+        paths = [Path(f.get_path()) for f in files.get_files() if f.get_path()]
+        return bool(paths) and self.dropped(paths)
+
+    def dropped(self, paths: List[Path]) -> bool:
+        return any(tool.dropped(paths) for tool in self.tools)
 
     def _strip(self) -> Gtk.Widget:
         self.strip = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
@@ -303,6 +398,9 @@ class GalleryPage(Adw.NavigationPage, Hand):
     def go(self, index: int) -> None:
         if not 0 <= index < len(self.photos):
             return
+        if self.tools:
+            self.release()  # what is being pulled stays in this photo
+            self.note()
         self.index, self._whole = index, False
         path = self.photo
         self.title.set_title(path.name)
@@ -355,49 +453,127 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.canvas.connect("moved", turn)
 
     @property
-    def _pointing(self) -> Optional[Tool]:
-        return next((tool for tool in self.tools if tool.alone and tool.active), None)
+    def _active(self) -> Optional[Tool]:
+        return next((tool for tool in self.tools if tool.active), None)
 
     @property
     def busy(self) -> bool:
-        return self._pointing is not None
+        return bool(self._active and self._active.alone)
 
-    def _toggled(self, button: Gtk.ToggleButton, tool: Tool) -> None:
-        if tool.alone and button.get_active():
-            for other in self.tools:
-                if other.alone and other is not tool:
-                    other.button.set_active(False)
+    def _toggled(self, button: Gtk.ToggleButton) -> None:
+        if button.get_active():
+            for other in self._modes:
+                if other is not button:
+                    other.set_active(False)
+        self._name_modes()
         self.canvas.point()
         self._refresh()
 
     def _refresh(self) -> None:
         for tool in self.tools:
-            tool.row.set_visible(tool.active)
             tool.refresh()
-        self.panel.set_visible(any(tool.active for tool in self.tools))
+        if self.tools:
+            self.show_row()
+
+    def show_row(self) -> None:
+        """Of the tool that is on, or else of one that has something to offer."""
+        shown = self._active or next((tool for tool in self.tools if tool.open), None)
+        for tool in self.tools:
+            tool.row.set_visible(tool is shown)
+        self.idle.set_visible(shown is None)
+
+    @property
+    def _pointed(self) -> List[Tool]:
+        """Those that the pointer is for."""
+        if self._closed:
+            return []  # the pointer leaves the page after its tools were closed
+        return [self._active] if self._active else [tool for tool in self.tools if tool.always]
 
     def hover(self, x: float, y: float) -> None:
-        if self._pointing:
-            self._pointing.hover(x, y)
+        for tool in self._pointed:
+            tool.hover(x, y)
 
     def leave(self) -> None:
-        if self._pointing:
-            self._pointing.leave()
+        for tool in self._pointed:
+            tool.leave()
 
     def click(self, x: float, y: float) -> None:
-        for tool in (self._pointing,) if self._pointing else [tool for tool in self.tools if tool.active]:
+        for tool in self._pointed:
             tool.click(x, y)
+        if self.tools:
+            self.note()
 
     def grab(self, x: float, y: float) -> bool:
-        self._held = next((tool for tool in self.tools if tool.active and tool.grab(x, y)), None)
+        self._held = next((tool for tool in self.tools if tool is self._active and tool.grab(x, y)), None)
         return bool(self._held)
 
     def pull(self, dx: float, dy: float) -> None:
-        self._held.pull(dx, dy)
+        if self._held:
+            self._held.pull(dx, dy)
+
+    def release(self) -> None:
+        held, self._held = self._held, None
+        if held:
+            held.release()
+            self.note()
+
+    # --- undo
+    def touched(self) -> None:
+        """Something may have changed. A slider that is pulled, or a number that is clicked up, is one step."""
+        self._show_history()
+        if not self._watch:
+            self._seen = self._states()
+            self._watch = GLib.timeout_add(300, self._settled)
+
+    def _states(self) -> List[Any]:
+        return [tool.state() for tool in self.tools]
+
+    def _settled(self) -> bool:
+        now = self._states()
+        if self._held or now != self._seen:
+            self._seen = now
+            return True
+        self._watch = 0
+        self.note()
+        return False
+
+    def note(self) -> None:
+        """What the user has done until now is a step."""
+        if not self._held:
+            self.history.note(self.photo)
+            self._show_history()
+
+    def accept(self, tool: Tool) -> None:
+        """What changed since `note` was not the user's doing."""
+        if not self._held:  # else it becomes a part of the pull
+            self.history.accept(tool)
+
+    def _show_history(self) -> None:
+        self.undoing.set_sensitive(self.history.can_undo or any(tool.unfinished for tool in self.tools))
+        self.redoing.set_sensitive(self.history.can_redo)
+
+    def undo(self) -> None:
+        self.note()
+        half = next((tool for tool in self.tools if tool.unfinished), None)
+        if half:
+            half.step_back()
+        elif not self._held:
+            self._went(self.history.undo())
+
+    def redo(self) -> None:
+        self.note()
+        if not self._held:
+            self._went(self.history.redo())
+
+    def _went(self, step: Optional[Step]) -> None:
+        if step and step.where != self.photo and step.where in self.photos:
+            self.go_to(step.where)
+        self._show_history()
 
     def _moved(self, *_args) -> None:
         if self._closed:
             return
+        self._fit()
         self._refresh()
         if self.canvas.zoom > 1 and self.canvas.texture and not self._whole:
             self._whole = True
@@ -412,6 +588,9 @@ class GalleryPage(Adw.NavigationPage, Hand):
 
     def _hidden(self, *_args) -> None:
         self._closed = True
+        if self._watch:
+            GLib.source_remove(self._watch)
+            self._watch = 0
         self.canvas.show(None)
         for tool in self.tools:
             tool.close()
@@ -422,15 +601,21 @@ class GalleryPage(Adw.NavigationPage, Hand):
             views.pop()
 
     def _key(self, _controller, key: int, _code, state) -> bool:
+        name = Gdk.keyval_name(key) or ""
+        if state & Gdk.ModifierType.CONTROL_MASK and self.tools and name.lower() in ("z", "y"):
+            self.redo() if name.lower() == "y" or state & Gdk.ModifierType.SHIFT_MASK else self.undo()
+            return True
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
             return False
-        name = Gdk.keyval_name(key) or ""
         if isinstance(self.get_root().get_focus(), Gtk.Text):  # a number is being written
             if name == "Escape":
                 self.canvas.grab_focus()
             return name == "Escape"
+        focus = self.get_root().get_focus()
+        if focus and focus.get_ancestor(Gtk.Popover):  # something is being chosen from a list
+            return False
         plain = name.lower() if len(name) == 1 else name
-        if plain == "Escape" and any(tool.cancel() for tool in self.tools if tool.active) or any(tool.key(plain) for tool in self.tools):
+        if plain == "Escape" and any(tool.cancel() for tool in self._pointed) or any(tool.key(plain) for tool in self.tools):
             return True
         action = {
             "Left": lambda: self.go(self.index - 1), "Right": lambda: self.go(self.index + 1),

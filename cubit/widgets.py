@@ -18,7 +18,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E4
 from . import markup  # noqa: E402
 from .i18n import _  # noqa: E402
 from .mesh import Unreadable  # noqa: E402
-from .projects import IMAGE_TYPES, MODEL_TYPES  # noqa: E402
+from .projects import ADDED_TYPES, IMAGE_TYPES, MODEL_TYPES  # noqa: E402
 
 KINDS = {
     ".stl": "3D model for printing", ".3mf": "3D model for printing", ".step": "3D model for CAD", ".stp": "3D model for CAD",
@@ -53,14 +53,25 @@ def in_background(work: Callable, done: Callable) -> None:
 
 
 def choose_photos(widget: Gtk.Widget, done: Callable[[List[Path]], None]) -> None:
-    kinds = Gtk.FileFilter(name=_("Photos"))
+    kinds = Gtk.FileFilter(name=_("Photos"))  # only a proposal: other files can still come
     for kind in ("image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "image/tiff"):
         kinds.add_mime_type(kind)
     for ext in ("heic", "heif"):
         kinds.add_suffix(ext)
+    _choose(widget, _("Add photos"), kinds, done)
+
+
+def choose_models(widget: Gtk.Widget, done: Callable[[List[Path]], None]) -> None:
+    kinds = Gtk.FileFilter(name=_("Models (STEP, STL, 3MF, OBJ)"))
+    for ext in ADDED_TYPES:
+        kinds.add_suffix(ext[1:])
+    _choose(widget, _("Add a model"), kinds, done)
+
+
+def _choose(widget: Gtk.Widget, title: str, kinds: Gtk.FileFilter, done: Callable[[List[Path]], None]) -> None:
     filters = Gio.ListStore.new(Gtk.FileFilter)
     filters.append(kinds)
-    dialog = Gtk.FileDialog(title=_("Add photos"), filters=filters)
+    dialog = Gtk.FileDialog(title=title, filters=filters)
 
     def chosen(source, result):
         try:

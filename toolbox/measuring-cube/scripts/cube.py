@@ -209,7 +209,7 @@ def cmd_camera(a):
         if not s['cubes']: out.append(dict(photo=p, camera=None)); continue
         c = pick(s, a.cube); v = s['cubes'][c]; A = align(v['down']); up = np.array([0, 0, edge(c)/2])
         def above(f, R, t): R = R @ A.T; return camera(f, R, t-R @ up, s['wh'])
-        out.append(dict(photo=p, cube=c, camera=above(s['f'], cv2.Rodrigues(v['r'])[0], v['t']), shaken=[above(*q) for q in shaken(s, c, np.random.default_rng(0), 40)], warnings=warn(v, s)))
+        out.append(dict(photo=p, cube=c, camera=above(s['f'], cv2.Rodrigues(v['r'])[0], v['t']), shaken=[above(*q) for q in shaken(s, c, np.random.default_rng(0), 40)], doubtful=len(v['faces']) == 1 or v['px'] < 30, warnings=warn(v, s)))
     print(json.dumps(out, ensure_ascii=False))
 
 def cmd_zoom(a):

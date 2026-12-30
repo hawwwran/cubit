@@ -8,16 +8,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
+import statistics
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 from .scene import Look
-from .shapes import Vector, add, dot
+from .shapes import Vector, add, dot, unit
 
 Rows = Tuple[Vector, Vector, Vector]
 Spot = Tuple[float, float]
 Rect = Tuple[float, float, float, float]  # x, y, width, height
-UPRIGHT: Rows = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
 
 
 def _numbers(values, count: int) -> Tuple[float, ...]:
@@ -65,6 +66,55 @@ class Camera(NamedTuple):
     @property
     def eye(self) -> Vector:
         return tuple(-dot(column, self.shift) for column in zip(*self.turn))
+
+    # --- places in the photo, in its pixels; the bend of the lens is left out
+    def _ray(self, spot: Spot) -> Vector:
+        x, y = ((p - (size - 1) / 2) / self.focus for p, size in zip(spot, self.size))
+        return unit(tuple(dot((x, y, 1.), column) for column in zip(*self.turn)))
+
+    def spot(self, point: Vector) -> Spot:
+        x, y, z = add(tuple(dot(row, point) for row in self.turn), self.shift)
+        return self.focus * x / z + (self.size[0] - 1) / 2, self.focus * y / z + (self.size[1] - 1) / 2
+
+    def ground(self, spot: Spot) -> Optional[Vector]:
+        """The place on the floor (or table) seen there; None at the horizon and above it."""
+        ray, eye = self._ray(spot), self.eye
+        if eye[2] <= 0 or ray[2] > -.01:
+            return None
+        return add(eye, ray, -eye[2] / ray[2])
+
+    def height(self, foot: Vector, spot: Spot) -> Optional[float]:
+        """How high above the foot the place seen there is, when it is right over it."""
+        ray, off = self._ray(spot), add(foot, self.eye, -1)
+        away = 1 - ray[2] ** 2
+        # A ray along the vertical says nothing; one that has to go back has nothing over the foot.
+        if away < 1e-4 or dot(off, ray) - ray[2] * off[2] <= 0:
+            return None
+        return (ray[2] * dot(off, ray) - off[2]) / away
+
+
+class Shot(NamedTuple):
+    """What `cube.py camera` says about one photo."""
+    camera: Optional[Camera]  # None when there is no cube in it
+    others: Tuple[Camera, ...] = ()  # where the camera may as well have been
+    doubtful: bool = False  # seen from one side only, or tiny: it may even be tilted the other way
+
+    @classmethod
+    def read(cls, output: str) -> Optional[Shot]:
+        try:
+            data = json.loads(output)[0]
+            if data["camera"] is None:
+                return cls(None)
+            return cls(Camera.read(data["camera"]), tuple(map(Camera.read, data["shaken"])), bool(data["doubtful"]))
+        except (ValueError, LookupError, TypeError):
+            return None
+
+    def give_or_take(self, size: Callable[[Camera, Callable[[Spot], Spot]], Optional[float]], reading: float) -> float:
+        """Two standard deviations of a size, with the places in the photo read this exactly (pixels)."""
+        chance = random.Random(0)
+        sizes = [size(camera, lambda spot: tuple(p + chance.gauss(0, reading) for p in spot)) for camera in self.others]
+        sizes = [s for s in sizes if s is not None]
+        return 2 * statistics.pstdev(sizes) if len(sizes) > 1 else 0.
 
 
 class View:

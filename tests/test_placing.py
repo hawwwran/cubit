@@ -46,6 +46,33 @@ class Placing(unittest.TestCase):
             self.assertAlmostEqual((1 - out[1] / out[3]) * height / 2, y, 6)
             self.assertLess(abs(out[2] / out[3]), 1)
 
+    def test_measuring_on_the_photo(self):
+        c = camera()
+        foot, top, other = (120., -340., 0.), (120., -340., 250.), (-200., 90., 0.)
+        for a, b in zip(c.ground(c.spot(foot)), foot):
+            self.assertAlmostEqual(a, b, 6)
+        self.assertAlmostEqual(c.height(foot, c.spot(top)), 250, 6)
+        beside = c.spot(top)[0] + 40, c.spot(top)[1]  # not quite above it
+        self.assertAlmostEqual(c.height(foot, beside), 250, -1)
+        level = camera(eye=(0., -1000., 200.), target=(0., 0., 200.))
+        self.assertIsNone(level.ground((2000., 1499.)))  # the horizon
+        self.assertIsNone(level.ground((2000., 100.)))
+        self.assertIsNotNone(level.ground((2000., 2500.)))
+        self.assertIsNone(camera(eye=(0., -500., -300.), target=(0., 0., 0.)).ground((2000., 1500.)))  # from below
+        others = tuple(c._replace(focus=c.focus * f) for f in (.98, 1., 1.02))
+        size = lambda k, read: math.dist(k.ground(read(c.spot(foot))), k.ground(read(c.spot(other))))  # noqa: E731
+        exact, rough = (placing.Shot(c, others * 15).give_or_take(size, reading) for reading in (0., 20.))
+        self.assertTrue(0 < exact < rough)
+
+    def test_what_the_script_says_about_a_photo(self):
+        c = camera()
+        data = {"size": c.size, "f": c.focus, "k1": 0, "R": c.turn, "t": c.shift}
+        shot = placing.Shot.read(json.dumps([{"photo": "a", "camera": data, "shaken": [data] * 3, "doubtful": True}]))
+        self.assertEqual((shot.camera.size, len(shot.others), shot.doubtful), ((4000., 3000.), 3, True))
+        self.assertIsNone(placing.Shot.read('[{"photo": "a", "camera": null}]').camera)
+        for text in ("", "[]", "{}", '[{"camera": 5}]'):
+            self.assertIsNone(placing.Shot.read(text), text)
+
     def test_a_model_that_stands_elsewhere(self):
         a = math.radians(35)
         place = placing.Place(((math.cos(a), -math.sin(a), 0.), (math.sin(a), math.cos(a), 0.), (0., 0., 1.)), (50., -20., 10.))

@@ -21,6 +21,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
 - **The model in the photos:** the 3MF model drawn over the real thing in each measured photo, more
   or less transparent or only its outline, to see whether it is right.
+- **Measuring on a photo:** two clicks give a distance on the surface the cube stands on, or a height
+  above it, with how exact it is.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,
   area or diameter, and click two for the distance or angle between them. A cut shows the inside
   of the model, and what it cuts through can be measured too.
@@ -92,12 +94,14 @@ someone who sets out to break it.
 | `claude.py`, `codex.py` | each agent's command line, limits and output |
 | `agents.py` | their common interface, and which one is used |
 | `toolbox.py`, `toolbox/` | the skill, its scripts, `with-solidcraft.sh` that hands the agent the installed SolidCraft, `setup.sh` that checks and prepares the computer, `skill.sh` that puts the skill into the agent |
+| `detect.py` | the cubes in a photo and the place of its camera, from the skill's script |
 | `session.py` | one project's conversation and the run behind it |
 | `mesh.py`, `scene.py`, `sceneview.py`, `viewer.py` | 3MF models: reading them, drawing them with OpenGL, the widget for it, the card and the page that show them |
 | `shapes.py`, `picking.py` | The edges, faces and round parts of a model, its cuts, distances; what the pointer is at |
 | `tools3d.py`, `marks.py` | The measuring and cutting tools of the viewer, and what they draw over the model |
 | `gallery.py` | photos over the whole window, with room for tools |
 | `placing.py`, `overlay.py` | where a photo was taken from and a model stands in it, and the model drawn over the photo |
+| `onphoto.py` | measuring on a photo |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |
 

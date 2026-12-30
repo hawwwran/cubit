@@ -16,6 +16,7 @@ python.install_sources(
     'marks.py',
     'markup.py',
     'mesh.py',
+    'onphoto.py',
     'overlay.py',
     'paths.py',
     'picking.py',

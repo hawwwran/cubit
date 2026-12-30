@@ -14,6 +14,7 @@ from .chat import ChatView, day
 from .composer import Composer
 from .gallery import GalleryPage
 from .i18n import _
+from .onphoto import PhotoMeasure
 from .overlay import ModelTool
 from .preferences import Preferences
 from .projects import Project, Store, split_question
@@ -310,7 +311,7 @@ class Window(Adw.ApplicationWindow):
         if self.views.get_visible_page() is self.main:  # not the second half of a double click
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path))
+            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure()] if path.parent.name == "photos" else []))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
@@ -319,7 +320,7 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project.path, model, self._find_place)]))
+            self.views.push(GalleryPage(photos, photos[0], [ModelTool(project.path, model, self._find_place), PhotoMeasure()]))
 
     def _find_place(self, model: Path) -> None:
         if self.current.running:
@@ -377,6 +378,7 @@ class Window(Adw.ApplicationWindow):
     def _changed(self) -> None:
         settings_store.save(self.settings)
         toolbox.sync(self.settings["cubes"])
+        detect.forget_cameras()
 
     # --- window
     def toast(self, text: str) -> None:

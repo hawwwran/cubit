@@ -1,19 +1,20 @@
-"""Looks for cubes in photos as they are added, one photo at a time, so the user learns
-right away that a photo cannot be measured. Results are kept for the run of the app."""
+"""Has cube.py look at one photo at a time: for its cubes as it is added, so the user learns
+right away that a photo cannot be measured, and for the place of the camera when a tool needs
+it. Results are kept for the run of the app."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
+from .placing import Shot
 from .session import run_lines
 
-Done = Callable[[Optional[List[str]]], None]
-_known: Dict[str, Optional[List[str]]] = {}
-_queue: List[tuple] = []
+_known: Dict[Tuple[str, str], object] = {}  # by the command and the photo; None when it could not be examined
+_queue: List[Tuple[Tuple[str, str], Callable]] = []
 _busy = False
 
 
@@ -24,18 +25,36 @@ def parse(output: str) -> Optional[List[str]]:
         return None
 
 
-def cubes_in(path: Path, done: Done) -> None:
-    key = str(path)
+_READ = {"detect": parse, "camera": Shot.read}
+
+
+def cubes_in(path: Path, done: Callable[[Optional[List[str]]], None]) -> None:
+    _ask("detect", path, done)
+
+
+def camera_of(path: Path, done: Callable[[Optional[Shot]], None]) -> None:
+    """Goes before the photos that wait to be examined: someone is looking at this one."""
+    _ask("camera", path, done, first=True)
+
+
+def _ask(command: str, path: Path, done: Callable, first: bool = False) -> None:
+    key = command, str(path)
     if key in _known:
         done(_known[key])
         return
-    _queue.append((key, done))
+    _queue.insert(0 if first else len(_queue), (key, done))
     _next()
 
 
 def forget_unknown() -> None:
     """After setup: photos that could not be examined before are worth another look."""
     for key in [k for k, v in _known.items() if v is None]:
+        del _known[key]
+
+
+def forget_cameras() -> None:
+    """They depend on the sizes of the cubes."""
+    for key in [k for k in _known if k[0] == "camera"]:
         del _known[key]
 
 
@@ -54,8 +73,8 @@ def _next() -> None:
     def ended(ok, _stderr):
         global _busy
         _busy = False
-        _known[key] = parse("\n".join(lines)) if ok else None
+        _known[key] = _READ[key[0]]("\n".join(lines)) if ok else None
         done(_known[key])
         _next()
     script = toolbox_dir() / "measuring-cube" / "scripts" / "cube.py"
-    run_lines(host_cmd([str(venv_python()), str(script), "detect", key]), lines.append, ended)
+    run_lines(host_cmd([str(venv_python()), str(script), *key]), lines.append, ended)

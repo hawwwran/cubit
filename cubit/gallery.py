@@ -44,6 +44,7 @@ class Canvas(Gtk.Widget):
         drag = Gtk.GestureDrag(button=0)
         drag.connect("drag-begin", self._drag_begin)
         drag.connect("drag-update", self._drag)
+        drag.connect("cancel", lambda *_a: setattr(self, "_dragging", True))  # a second finger came: not a click
         drag.connect("drag-end", self._drag_end)
         self.add_controller(drag)
         click = Gtk.GestureClick()

@@ -189,7 +189,7 @@ class Archive(Scratch):
             (project.path / name).parent.mkdir(parents=True, exist_ok=True)
             (project.path / name).write_bytes(content)
         (project.path / "photos" / "link.jpg").symlink_to("/etc/hostname")
-        project.session, project.extra = "s1", {"measurements": [{"kind": "distance"}]}
+        project.session, project.extra = "s1", {"measurements": [{"kind": "distance", "ends": []}]}
         project.append({"role": "user", "text": "hi", "photos": ["photos/a.jpg"]})
         return project
 
@@ -198,14 +198,26 @@ class Archive(Scratch):
         os.utime(project.path / "photos" / "a.jpg", (0, 0))
         project.append({"role": "assistant", "blocks": [{"t": "text", "text": "ok"}, {"t": 1}, "x"], "ts": "soon", "seconds": [1], "error": 5})
         project.append({"role": "system", "text": "x"})
+        for bare in ("user", "assistant"):
+            with open(project.path / "chat.jsonl", "a") as chat:
+                chat.write(json.dumps({"role": bare}) + "\n")
+        project.append({"role": "user", "text": "pins", "pins": [{"photo": "photos/a.jpg"}, {"photo": "photos/a.jpg", "x": 1, "y": 2}],
+                        "sizes": [{"number": "x", "kind": "distance", "text": "1", "places": []}]})
+        end = {"on": None, "apart": False, "guessed": False, "sure": True}
+        project.extra["measurements"] = [{"kind": "distance", "text": "1", "hidden": False, "ends": [{**end, "seen": {"photos/a.jpg": [1, 2, 3]}}]},
+                                         {"kind": "distance", "text": "2", "hidden": False, "ends": [{**end, "seen": {"../../x.jpg": [1, 2, 3]}}]}, "x"]
+        project.save()
         about = json.loads((project.path / "project.json").read_text())
         (project.path / "project.json").write_text(json.dumps({**about, "updated": "x", "created": 1e30, "agent": 7, "waiting": "yes"}))
         packed = self.dir / "odd.cubit.zip"
         archive.pack(project, packed)
         back = archive.unpack(packed, projects.Store(self.dir / "q"))
         self.assertEqual((back.updated, back.created, back.agent, back.waiting), (0., 0., "claude", False))
-        self.assertEqual([(m["role"], m["ts"]) for m in back.messages()], [("user", 0.), ("assistant", 0.)])
-        last = back.messages()[-1]
+        self.assertEqual([(m["role"], m["ts"]) for m in back.messages()], [("user", 0.), ("assistant", 0.), ("user", 0.), ("assistant", 0.), ("user", 0.)])
+        self.assertEqual((back.messages()[2], back.messages()[3]), ({"role": "user", "text": "", "photos": [], "ts": 0.}, {"role": "assistant", "blocks": [], "files": [], "error": "", "ts": 0.}))
+        self.assertEqual((len(back.messages()[4]["pins"]), back.messages()[4]["sizes"]), (1, []))
+        self.assertEqual([one["text"] for one in back.measurements()], ["1"])
+        last = back.messages()[1]
         self.assertEqual((last["blocks"], last["seconds"], last["error"]), ([{"t": "text", "text": "ok"}], 0., ""))
 
     def test_a_project_comes_back_as_it_was(self):
@@ -217,7 +229,7 @@ class Archive(Scratch):
             self.assertEqual(sorted(inside.namelist()), [".scene.json", "chat.jsonl", "photos/a.jpg", "project.json", "results/table.3mf", "work/notes/plan.txt"])
         store = projects.Store(self.dir / "elsewhere")
         again = archive.unpack(packed, store)
-        self.assertEqual((again.name, again.session, again.measurements(), again.photos(), again.models()), ("Kuchyňský stůl", "", [{"kind": "distance"}], ["photos/a.jpg"], ["results/table.3mf"]))
+        self.assertEqual((again.name, again.session, again.measurements(), again.photos(), again.models()), ("Kuchyňský stůl", "", [{"kind": "distance", "ends": []}], ["photos/a.jpg"], ["results/table.3mf"]))
         self.assertEqual(((again.path / "work/notes/plan.txt").read_bytes(), again.messages()[0]["text"]), (b"plan", "hi"))
         self.assertNotEqual(again.id, project.id)
         self.assertEqual([p.id for p in store.list()], [again.id])

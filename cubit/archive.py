@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple
 
-from .projects import Project, Store, slug
+from .projects import Pin, Project, Size, Store, slug
 
 SUFFIX = ".cubit.zip"
 FILES = ("project.json", "chat.jsonl", ".scene.json")  # the last one saves comparing the photos again
@@ -93,6 +93,23 @@ def _when(value: object) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11 else 0.
 
 
+def _reads(kind, data: object) -> bool:
+    """Whether the app can read this as a Pin or a Size."""
+    try:
+        kind.read(data)
+        return True
+    except (ValueError, TypeError, LookupError, AttributeError):
+        return False
+
+
+def _measured(kept: object) -> list:
+    """The measurements whose ends are all seen in the project's own photos."""
+    def inside(one: object) -> bool:
+        ends = one.get("ends") if isinstance(one, dict) else None
+        return isinstance(ends, list) and all(isinstance(end, dict) and isinstance(end.get("seen"), dict) and all(map(_relative, end["seen"])) for end in ends)
+    return [one for one in kept if inside(one)] if isinstance(kept, list) else []
+
+
 def _clean_chat(path: Path) -> None:
     """Leaves out names that point outside the project: the app would show those files, and tell the agent of them.
     And what is not of the kind the app reads, which would stop it."""
@@ -104,6 +121,8 @@ def _clean_chat(path: Path) -> None:
             continue
         if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
             continue
+        for key, missing in (("text", ""), ("photos", [])) if message["role"] == "user" else (("blocks", []), ("files", []), ("error", "")):
+            message.setdefault(key, missing)
         message["ts"] = _when(message.get("ts"))
         if "seconds" in message:
             message["seconds"] = min(_when(message["seconds"]), 1e7)
@@ -116,10 +135,10 @@ def _clean_chat(path: Path) -> None:
             if key in message:
                 message[key] = [name for name in message[key] if _relative(name)] if isinstance(message[key], list) else []
         if "pins" in message:
-            message["pins"] = [pin for pin in message["pins"] if isinstance(pin, dict) and _relative(pin.get("photo"))] if isinstance(message["pins"], list) else []
+            message["pins"] = [pin for pin in message["pins"] if isinstance(pin, dict) and _relative(pin.get("photo")) and _reads(Pin, pin)] if isinstance(message["pins"], list) else []
         if "sizes" in message:
             message["sizes"] = [size for size in message["sizes"] if isinstance(size, dict) and isinstance(size.get("places"), list)
-                                and all(isinstance(place, dict) and all(map(_relative, place)) for place in size["places"])] if isinstance(message["sizes"], list) else []
+                                and all(isinstance(place, dict) and all(map(_relative, place)) for place in size["places"]) and _reads(Size, size)] if isinstance(message["sizes"], list) else []
         lines.append(json.dumps(message, ensure_ascii=False))
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
 
@@ -151,6 +170,8 @@ def unpack(source: Path, store: Store) -> Project:
         about.update(name=name, session="",  # the agent's memory of it stayed where it came from
                      created=_when(about.get("created")), updated=_when(about.get("updated")), waiting=about.get("waiting") is True,
                      agent=about["agent"] if isinstance(about.get("agent"), str) else "claude")
+        if "measurements" in about:
+            about["measurements"] = _measured(about["measurements"])
         (fresh / "project.json").write_text(json.dumps(about, indent=2, ensure_ascii=False), encoding="utf-8")
         if (fresh / "chat.jsonl").is_file():
             _clean_chat(fresh / "chat.jsonl")

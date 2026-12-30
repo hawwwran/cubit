@@ -66,7 +66,7 @@ A finished model drawn over the photos shows at a glance whether it is right. `s
 - The place belongs to that very file: after every change of the model, run `place` again.
 - Only one photo, or nothing measured with `solve` yet: `solve` also takes a project with photos and no points.
 
-`camera PHOTO...` gives the camera above the floor (or table) under the cube from a single photo.
+`camera PHOTO...` gives the camera above the floor (or table) under the clearest cube from a single photo, and in `cubes` where the bottom of every cube is: the third number of `base` is how much higher that one stands.
 
 ## Output to CAD
 **Object → SolidCraft.** Measure the main dimensions, diameters and spacings, round them only where the uncertainty allows it, and build a parametric model with named parameters. If the SolidCraft tools (MCP) are available, read its skill `solidcraft-modeling` first. Mark hidden parts as an estimate.

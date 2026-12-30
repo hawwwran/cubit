@@ -202,14 +202,25 @@ def camera(f, R, t, wh, k1=0.):
     """x = R.X + t in the camera (x right, y down, z ahead); pixel = f.m.(1 + k1.|m|^2) + the middle of the photo, m = x/z, y/z"""
     return dict(size=list(wh), f=round(float(f), 3), k1=round(float(k1), 6), R=[[round(float(q), 9) for q in r] for r in R], t=[round(float(q), 4) for q in t])
 
+def doubtful(v): return len(v['faces']) == 1 or v['px'] < 30
+
 def cmd_camera(a):
     out = []
     for p in a.photos:
         s = analyse(p, a.f)
         if not s['cubes']: out.append(dict(photo=p, camera=None)); continue
-        c = pick(s, a.cube); v = s['cubes'][c]; A = align(v['down']); up = np.array([0, 0, edge(c)/2])
-        def above(f, R, t): R = R @ A.T; return camera(f, R, t-R @ up, s['wh'])
-        out.append(dict(photo=p, cube=c, camera=above(s['f'], cv2.Rodrigues(v['r'])[0], v['t']), shaken=[above(*q) for q in shaken(s, c, np.random.default_rng(0), 40)], doubtful=len(v['faces']) == 1 or v['px'] < 30, warnings=warn(v, s)))
+        c = pick(s, a.cube); v = s['cubes'][c]; A = align(v['down']); up = np.array([0, 0, edge(c)/2]); rng = np.random.default_rng(1)
+        def above(f, R, t): R = R @ A.T; return f, R, t-R @ up
+        def base(q, R, t, r, tq):
+            """the middle of the bottom of cube q, and its turn in degrees"""
+            m = R.T @ (tq-t); axes = R.T @ cv2.Rodrigues(r)[0]; x = axes[:, np.abs(axes[2]).argmin()]; return m-[0, 0, edge(q)/2], np.degrees(np.arctan2(x[1], x[0]))
+        w = above(s['f'], cv2.Rodrigues(v['r'])[0], v['t']); shaken_ = [above(*q) for q in shaken(s, c, np.random.default_rng(0), 40)]; cubes = {}
+        for q in sorted(s['cubes'], key=lambda q: (q != c, -s['cubes'][q]['px'])):
+            u = s['cubes'][q]; b, turn = base(q, *w[1:], u['r'], u['t']); levels = []
+            for f, R, t in shaken_:
+                r, tq, _, _ = pose([dict(m, img=m['img']+rng.normal(0, .3, m['img'].shape)) for m in u['ms']], Kmat(f, s['wh'])); levels.append(0. if q == c else round(float(base(q, R, t, r, tq)[0][2]), 2))
+            cubes[q] = dict(base=[round(float(z), 2) for z in b], turn=round(float(turn), 2), edge=edge(q), doubtful=doubtful(u), levels=levels)
+        out.append(dict(photo=p, cube=c, camera=camera(*w, s['wh']), shaken=[camera(*q, s['wh']) for q in shaken_], doubtful=doubtful(v), cubes=cubes, warnings=warn(v, s)))
     print(json.dumps(out, ensure_ascii=False))
 
 def cmd_zoom(a):

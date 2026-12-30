@@ -355,8 +355,8 @@ class GalleryPage(Adw.NavigationPage, Hand):
             self._pointing.leave()
 
     def click(self, x: float, y: float) -> None:
-        if self._pointing:
-            self._pointing.click(x, y)
+        for tool in (self._pointing,) if self._pointing else [tool for tool in self.tools if tool.active]:
+            tool.click(x, y)
 
     def grab(self, x: float, y: float) -> bool:
         self._held = next((tool for tool in self.tools if tool.active and tool.grab(x, y)), None)

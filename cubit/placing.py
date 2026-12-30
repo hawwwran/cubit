@@ -11,7 +11,7 @@ import math
 import random
 import statistics
 from pathlib import Path
-from typing import Callable, Dict, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .scene import Look
 from .shapes import Vector, add, dot, unit
@@ -61,6 +61,11 @@ class Stand(NamedTuple):
         base = (low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]
         return Place(turn, add((self.x, self.y, self.lift), tuple(dot(row, base) for row in turn), -1))
 
+    def footprint(self, low: Vector, high: Vector, level: float) -> List[Vector]:
+        """The corners of what the model covers, at this height."""
+        place = self.place(low, high)
+        return [(*place.out((x, y, low[2]))[:2], level) for x, y in ((low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1]))]
+
 
 class Camera(NamedTuple):
     """A point p of the world is at q = turn · p + shift for the camera, which looks along z with
@@ -83,6 +88,10 @@ class Camera(NamedTuple):
         columns = tuple(zip(*place.turn))
         return self._replace(turn=tuple(tuple(dot(row, column) for column in columns) for row in self.turn),
                              shift=add(tuple(dot(row, place.shift) for row in self.turn), self.shift))
+
+    def raised(self, level: float) -> Camera:
+        """The same camera, with height 0 moved up there."""
+        return self._replace(shift=add(self.shift, tuple(level * row[2] for row in self.turn)))
 
     @property
     def eye(self) -> Vector:
@@ -114,22 +123,54 @@ class Camera(NamedTuple):
         return (ray[2] * dot(off, ray) - off[2]) / away
 
 
-def beside_the_cube(camera: Camera, low: Vector, high: Vector) -> Stand:
+class Cube(NamedTuple):
+    base: Vector  # the middle of its bottom
+    turn: float  # degrees
+    edge: float
+    doubtful: bool
+    levels: Tuple[float, ...]  # where its bottom may as well be, for each of Shot.others
+
+    @classmethod
+    def read(cls, data: Dict) -> Cube:
+        return cls(_numbers(data["base"], 3), float(data["turn"]), float(data["edge"]), bool(data["doubtful"]), _numbers(data["levels"], len(data["levels"])))
+
+    def corners(self, height: float) -> List[Vector]:
+        """The four of its square this high above its bottom."""
+        away, first = self.edge / math.sqrt(2), math.radians(self.turn + 45)
+        return [add(self.base, (away * math.cos(first + a), away * math.sin(first + a), height)) for a in (0, math.pi / 2, math.pi, math.pi * 3 / 2)]
+
+    @property
+    def top(self) -> Vector:
+        return add(self.base, (0., 0., self.edge))
+
+
+def beside(cube: Cube, camera: Camera, low: Vector, high: Vector) -> Stand:
     """On the side where there is more of the photo, and no further than its edge."""
     away = 100 + math.hypot(high[0] - low[0], high[1] - low[1]) / 2
     side = unit((camera.turn[0][0], camera.turn[0][1], 0.))
-    if camera.spot((0., 0., 0.))[0] > camera.size[0] / 2:
+    if camera.spot(cube.base)[0] > camera.size[0] / 2:
         away = -away
-    while abs(away) > 1 and not all(.1 * size < p < .9 * size for p, size in zip(camera.spot((side[0] * away, side[1] * away, 0.)), camera.size)):
+    while abs(away) > 1 and not all(.1 * size < p < .9 * size for p, size in zip(camera.spot(add(cube.base, side, away)), camera.size)):
         away *= .7
-    return Stand(side[0] * away, side[1] * away)
+    return Stand(*add(cube.base, side, away)[:2])
+
+
+def grid(level: float, *shapes: Sequence[Vector]) -> List[Tuple[Vector, Vector]]:
+    """Lines at this height under all the shapes and some way around, a round number of millimetres apart."""
+    spans = [(min(p[i] for shape in shapes for p in shape), max(p[i] for shape in shapes for p in shape)) for i in (0, 1)]
+    longest = max(high - low for low, high in spans)
+    step = next(size for size in (50. * k * 10 ** n for n in range(9) for k in (1, 2, 5)) if longest <= 8 * size)
+    (left, right), (near, far) = [(math.floor(low / step - 1) * step, math.ceil(high / step + 1) * step) for low, high in spans]
+    return [((left + step * i, near, level), (left + step * i, far, level)) for i in range(round((right - left) / step) + 1)] + \
+        [((left, near + step * i, level), (right, near + step * i, level)) for i in range(round((far - near) / step) + 1)]
 
 
 class Shot(NamedTuple):
-    """What `cube.py camera` says about one photo."""
+    """What `cube.py camera` says about one photo. Height 0 of its cameras is the bottom of the first cube."""
     camera: Optional[Camera]  # None when there is no cube in it
     others: Tuple[Camera, ...] = ()  # where the camera may as well have been
     doubtful: bool = False  # seen from one side only, or tiny: it may even be tilted the other way
+    cubes: Dict[str, Cube] = {}  # the clearest first
 
     @classmethod
     def read(cls, output: str) -> Optional[Shot]:
@@ -137,9 +178,23 @@ class Shot(NamedTuple):
             data = json.loads(output)[0]
             if data["camera"] is None:
                 return cls(None)
-            return cls(Camera.read(data["camera"]), tuple(map(Camera.read, data["shaken"])), bool(data["doubtful"]))
-        except (ValueError, LookupError, TypeError):
+            return cls(Camera.read(data["camera"]), tuple(map(Camera.read, data["shaken"])), bool(data["doubtful"]),
+                       {str(name): Cube.read(cube) for name, cube in data["cubes"].items()})
+        except (ValueError, LookupError, TypeError, AttributeError):
             return None
+
+    def lowest(self) -> str:
+        """The clearest of those that stand lowest, as far as that can be told; a doubtful one only when all are."""
+        cubes = {name: cube for name, cube in self.cubes.items() if not cube.doubtful} or self.cubes
+        low = min(cubes.values(), key=lambda cube: cube.base[2])
+        return next(name for name, cube in cubes.items()
+                    if cube.base[2] - low.base[2] <= max(20., 2 * statistics.pstdev((*cube.levels, cube.base[2])), 2 * statistics.pstdev((*low.levels, low.base[2]))))
+
+    def on(self, name: str) -> Shot:
+        """With height 0 at the bottom of that cube."""
+        cube = self.cubes[name]
+        return self._replace(camera=self.camera.raised(cube.base[2]), others=tuple(c.raised(level) for c, level in zip(self.others, cube.levels)),
+                             doubtful=self.doubtful or cube.doubtful)
 
     def give_or_take(self, size: Callable[[Camera, Callable[[Spot], Spot]], Optional[float]], reading: float) -> float:
         """Two standard deviations of a size, with the places in the photo read this exactly (pixels)."""

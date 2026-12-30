@@ -21,7 +21,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
 - **The model in the photos:** the 3MF model drawn over the real thing in each measured photo, more
   or less transparent or only its outline, to see whether it is right. In a photo of another place, with
-  the cube in it, the model can be put where it should stand.
+  the cube in it, the model can be put where it should stand. Height 0 is the bottom of the lowest cube,
+  or of the one that is clicked; a grid shows that surface, and what the model covers of it.
 - **Pointing at things:** mark places in a photo and write about them by their numbers, for example what
   is wrong with the model there.
 - **Measuring on a photo:** two clicks give a distance on the surface the cube stands on, or a height
@@ -107,6 +108,7 @@ someone who sets out to break it.
 | `tools3d.py`, `marks.py` | The measuring and cutting tools of the viewer, and what they draw over the model |
 | `gallery.py` | photos over the whole window, with room for tools |
 | `placing.py`, `overlay.py` | where a photo was taken from and a model stands in it, and the model drawn over the photo |
+| `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
 | `onphoto.py`, `pins.py` | measuring on a photo; marking places in it for the agent |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |
 | `i18n.py` | Czech |

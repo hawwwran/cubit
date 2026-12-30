@@ -36,6 +36,7 @@ python.install_sources(
     'viewer.py',
     'widgets.py',
     'window.py',
+    'zero.py',
   ],
   subdir: 'cubit',
 )

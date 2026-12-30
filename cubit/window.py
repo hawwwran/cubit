@@ -22,6 +22,7 @@ from .projects import Pin, Project, Store, split_question
 from .session import Session
 from .setup_dialog import SetupDialog, check
 from .toolbox import Status
+from .zero import Zero
 
 
 def when(stamp: float) -> str:
@@ -312,7 +313,7 @@ class Window(Adw.ApplicationWindow):
         if self.views.get_visible_page() is self.main:  # not the second half of a double click
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure(), self._pin_tool()] if path.parent.name == "photos" else []))
+            self.views.push(GalleryPage(among if path in among else [path], path, [PhotoMeasure(Zero(project)), self._pin_tool()] if path.parent.name == "photos" else []))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
@@ -321,8 +322,9 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            over = ModelTool(project, model, self._find_place)
-            self.views.push(GalleryPage(photos, photos[0], [over, PhotoMeasure(), self._pin_tool(over.shown)]))
+            zero = Zero(project)
+            over = ModelTool(project, model, zero, self._find_place)
+            self.views.push(GalleryPage(photos, photos[0], [over, PhotoMeasure(zero), self._pin_tool(over.shown)]))
 
     def _pin_tool(self, over: Callable[[], str] = lambda: "") -> PinTool:
         def write() -> None:

@@ -145,6 +145,20 @@ class Project:
         self.extra["stands"] = {**(kept if isinstance(kept, dict) else {}), model: stands}
         self.save()
 
+    def has_stand(self, photo: str) -> bool:
+        kept = self.extra.get("stands")
+        return isinstance(kept, dict) and any(isinstance(of_model, dict) and photo in of_model for of_model in kept.values())
+
+    def zero(self, photo: str) -> str:
+        """The cube whose bottom is height 0 in a photo, when the user chose one."""
+        kept = self.extra.get("zeros")
+        return str(kept.get(photo) or "") if isinstance(kept, dict) else ""
+
+    def keep_zero(self, photo: str, cube: str) -> None:
+        kept = self.extra.get("zeros")
+        self.extra["zeros"] = {**(kept if isinstance(kept, dict) else {}), photo: cube}
+        self.save()
+
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()
         if self.path.resolve() in target.parents:

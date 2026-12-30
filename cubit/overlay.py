@@ -8,13 +8,16 @@ from typing import Callable, Dict, List, Optional
 
 from gi.repository import GLib, Gtk
 
-from . import detect, mesh
+from . import mesh
 from .gallery import Tool
-from .i18n import _
-from .placing import Placement, Shot, Spot, Stand, View, beside_the_cube, placement
+from .i18n import _, number
+from .marks import Mark, Marks
+from .placing import Placement, Shot, Spot, Stand, View, beside, grid, placement
 from .projects import Project
+from .scene import Look
 from .sceneview import SceneView
 from .widgets import choose_photos, in_background, toast
+from .zero import Surface, Zero, labelled
 
 
 class ModelLayer(SceneView):
@@ -61,15 +64,15 @@ class _InWidget:
 class ModelTool(Tool):
     """The model is where the agent found it or, in a photo it knows nothing of, where the user puts it."""
 
-    def __init__(self, project: Project, path: Path, on_ask: Callable[[Path, str], None]):
+    def __init__(self, project: Project, path: Path, zero: Zero, on_ask: Callable[[Path, str], None]):
         """`on_ask` has the agent find where the model stands, in one photo when there is a name."""
         super().__init__("cubit-model-symbolic", _("Model"), _("The model over the photo (Space)"))
-        self.project, self.path, self.on_ask = project, path, on_ask
+        self.project, self.path, self.zero, self.on_ask = project, path, zero, on_ask
+        zero.changed.append(self.refresh)
         self.found: Optional[Placement] = None
-        self.shots: Dict[str, Optional[Shot]] = {}
         self.stands: Dict[str, Stand] = {photo: stand for photo, values in project.stands(path.name).items() if (stand := Stand.read(values))}
         self.layer: Optional[ModelLayer] = None
-        self._asked: set = set()
+        self.surface, self.marks = Surface(), Marks()
         self._held: Optional[Spot] = None  # where the middle of the base was in the photo
         self._loading, self._trouble, self._silent, self._unsaved = True, "", False, 0
         self.button.set_active(True)
@@ -109,7 +112,7 @@ class ModelTool(Tool):
     def _stand_row(self) -> Gtk.Widget:
         self.turn = self._slider(_("Turn"), Gtk.Adjustment(lower=-180, upper=180, step_increment=1, page_increment=15))
         self.lift = Gtk.SpinButton(adjustment=Gtk.Adjustment(lower=-9999, upper=9999, step_increment=10, page_increment=100), width_chars=5,
-                                   valign=Gtk.Align.CENTER, tooltip_text=_("How high above the surface the cube stands on (mm)"))
+                                   valign=Gtk.Align.CENTER, tooltip_text=_("How high above 0, the bottom of the marked cube (mm)"))
         for widget in (self.turn, self.lift):
             widget.connect("value-changed", self._set)
         away = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=_("Take the model away"), css_classes=["flat"], focus_on_click=False, valign=Gtk.Align.CENTER)
@@ -143,7 +146,7 @@ class ModelTool(Tool):
 
     @property
     def _shot(self) -> Optional[Shot]:
-        return self.shots.get(self._here)
+        return self.zero.shot(self.page.photo)
 
     @property
     def standing(self) -> Optional[Stand]:
@@ -158,24 +161,16 @@ class ModelTool(Tool):
         if result:
             model, self.found = result
             self.layer = ModelLayer(model, self._failed)
-            self.page.add_layer(self.layer, lowest=True)
+            under = Gtk.Overlay(child=self.surface, can_target=False)
+            under.add_overlay(self.layer)
+            self.page.add_layer(under, lowest=True)
+            self.page.add_layer(self.marks)
             shown = lambda p: self.known(p) or self._name(p) in self.stands  # noqa: E731
             if not shown(self.page.photo):
                 self.page.go_to(next(filter(shown, self.page.photos), self.page.photo))
         else:
             self._trouble = _("This model cannot be read")
         self.refresh()
-
-    def _look_for_camera(self) -> None:
-        name = self._here
-        if name in self._asked:
-            return
-        self._asked.add(name)
-
-        def found(shot: Optional[Shot]) -> None:
-            self.shots[name] = shot
-            self.refresh()
-        detect.camera_of(self.page.photo, found)
 
     def _add(self, paths: List[Path]) -> None:
         def copy():
@@ -213,7 +208,9 @@ class ModelTool(Tool):
 
     # --- putting it somewhere
     def _put(self) -> None:
-        self._stand(beside_the_cube(self._shot.camera, self.layer.model.low, self.layer.model.high))
+        cube = self.zero.cube(self.page.photo)
+        self.zero.choose(self.page.photo, cube)
+        self._stand(beside(self._shot.cubes[cube], self._shot.camera, self.layer.model.low, self.layer.model.high))
 
     def _stand(self, stand: Optional[Stand]) -> None:
         if stand:
@@ -240,8 +237,14 @@ class ModelTool(Tool):
         stand, view = self.standing, self.view()
         if not stand or not view or self.page.busy or not view.covers(x, y):
             return False
-        self._held = self._shot.camera.spot((stand.x, stand.y, stand.lift))
+        self._held = self._shot.camera.spot((stand.x, stand.y, stand.lift + self._level))
         return True
+
+    def click(self, x: float, y: float) -> None:
+        look = self._look()
+        cube = look and (labelled(self.marks, x, y) or self.zero.at(self.page.photo, look, x, y))
+        if cube:
+            self.zero.choose(self.page.photo, cube)
 
     def pull(self, dx: float, dy: float) -> None:
         stand, frame = self.standing, self.page.canvas.frame()
@@ -249,7 +252,7 @@ class ModelTool(Tool):
             return
         camera = self._shot.camera
         scale = frame[2] / camera.size[0]
-        at = camera.ground((self._held[0] + dx / scale, self._held[1] + dy / scale), stand.lift)
+        at = camera.ground((self._held[0] + dx / scale, self._held[1] + dy / scale), stand.lift + self._level)
         if at:
             self._stand(stand._replace(x=at[0], y=at[1]))
 
@@ -262,17 +265,43 @@ class ModelTool(Tool):
         if self.known(self.page.photo):
             return View(self.found.cameras[self._here].of(self.found.place), frame, low, high)
         stand = self.standing
-        return View(self._shot.camera.of(stand.place(low, high)), frame, low, high) if stand else None
+        return View(self._shot.camera.of(stand._replace(lift=stand.lift + self._level).place(low, high)), frame, low, high) if stand else None
+
+    @property
+    def _level(self) -> float:
+        return self.zero.level(self.page.photo)
+
+    def _look(self) -> Optional[Look]:
+        """For what is drawn around the model; None when that is not to be seen."""
+        frame = self.page.canvas.frame()
+        if not self.active or self.page.busy or self._loading or self._trouble or not frame or self.known(self.page.photo) or not self._shot or not self._shot.camera:
+            return None
+        return View(self._shot.camera, frame, (0., 0., 0.), (1., 1., 1.)).look()._replace(near=1.)
+
+    def _show_surface(self) -> None:
+        look, stand = self._look(), self.standing
+        self.marks.set_visible(bool(look))
+        if not look:
+            self.surface.show(None)
+            return
+        cube, marks = self._shot.cubes[self.zero.cube(self.page.photo)], self.zero.marks(self.page.photo)
+        footprint = stand.footprint(self.layer.model.low, self.layer.model.high, self._level) if stand else []
+        if stand and abs(stand.lift) >= 1:
+            ends = (stand.x, stand.y, self._level), (stand.x, stand.y, self._level + stand.lift)
+            marks.append(Mark((), ends, number(stand.lift, 0) + " mm", None))
+        self.surface.show(look, grid(self._level, cube.corners(0.), footprint), footprint)
+        self.marks.show(look, marks, None)
 
     def refresh(self) -> None:
         if not self.page:
             return
         if self.active and self.layer and not self.known(self.page.photo):
-            self._look_for_camera()
+            self.zero.ask(self.page.photo)
         view = self.view()
         if self.layer:
             self.layer.see(view if self.active and not self._trouble else None, self.outline.get_active())
             self.layer.set_opacity(self.opacity.get_value() / 100)
+        self._show_surface()
         known, stand, works = self.known(self.page.photo), self.standing, not self._trouble and not self._loading
         self.look_row.set_visible(works and bool(known or stand))
         self.stand_row.set_visible(works and bool(stand) and not self.page.busy)
@@ -286,12 +315,20 @@ class ModelTool(Tool):
         self.put.set_visible(works and not known and not stand and bool(self._shot and self._shot.camera))
         self.offers.set_visible(self.ask.get_visible() or self.put.get_visible())
         said = (self._trouble or _("Loading the model") if not works else "" if known else
-                _("Drag the model where it should stand.") if stand else
+                self._advice() if stand else
                 _("There is no cube in this photo, so the model cannot be shown in it.") if empty else
                 _("It is not known where the model stands in this photo.") if self.found else
                 _("It is not known yet where this model stands in the photos."))
         self.said.set_label(said)
         self.words.set_visible(bool(said) and not (stand and self.page.busy))
+
+    def _advice(self) -> str:
+        said = [_("Drag the model where it should stand.")]
+        if len(self._shot.cubes) > 1:
+            said.append(_("Click a cube to have 0 at its bottom."))
+        if self._shot.on(self.zero.cube(self.page.photo)).doubtful:
+            said.append(_("The cube with 0 is hard to read here, so the height may be off."))
+        return " ".join(said)
 
     def key(self, name: str) -> bool:
         if name == "space":

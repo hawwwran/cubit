@@ -90,8 +90,11 @@ class Projects(Scratch):
         project.keep_stands("b.3mf", {})
         again = store.load(project.path)
         self.assertEqual((again.stands("a.3mf"), again.stands("b.3mf")), ({"photos/a.jpg": [1., 2., 3., 4.]}, {}))
-        again.extra["stands"] = [1]
-        self.assertEqual(again.stands("a.3mf"), {})
+        self.assertEqual((again.has_stand("photos/a.jpg"), again.has_stand("photos/b.jpg"), again.zero("photos/a.jpg")), (True, False, ""))
+        again.keep_zero("photos/a.jpg", "K2")
+        self.assertEqual(store.load(project.path).zero("photos/a.jpg"), "K2")
+        again.extra["stands"] = again.extra["zeros"] = [1]
+        self.assertEqual((again.stands("a.3mf"), again.has_stand("photos/a.jpg"), again.zero("photos/a.jpg")), ({}, False, ""))
 
     def test_photos_in_the_order_of_the_chat(self):
         project = projects.Store(self.dir).create("Order")

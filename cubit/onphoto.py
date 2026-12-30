@@ -9,12 +9,13 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from gi.repository import Gtk
 
-from . import detect
 from .gallery import Tool
 from .i18n import _, number
 from .marks import Mark, Marks
 from .placing import Camera, Shot, Spot, View
+from .scene import Look
 from .shapes import Point, Vector, add
+from .zero import Zero, labelled
 
 NEAR = 14  # pixels, to take hold of an end
 READING = 1.5  # pixels on the screen: how exactly a person points
@@ -23,6 +24,7 @@ READING = 1.5  # pixels on the screen: how exactly a person points
 class Measured(NamedTuple):
     upright: bool
     spots: Tuple[Spot, ...]  # in pixels of the photo; one while the other end is being chosen
+    zero: str  # the cube on whose surface it was measured
 
     def ends(self, camera: Camera) -> Optional[Tuple[Vector, ...]]:
         """In the world; None when a spot shows nothing of what is measured."""
@@ -49,11 +51,11 @@ def written(size: float, sure: float) -> str:
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self):
+    def __init__(self, zero: Zero):
         super().__init__("cubit-ruler-symbolic", _("Measure"), _("Distances and heights on the photo (M)"))
         self.marks = Marks()
-        self.shots: Dict[Path, Optional[Shot]] = {}
-        self._asked: set = set()
+        self.zero = zero
+        zero.changed.append(self.refresh)
         self.done: Dict[Path, List[Tuple[Measured, float]]] = {}  # with how exact it is
         self.start: Optional[Spot] = None
         self._over: Optional[Spot] = None
@@ -82,22 +84,17 @@ class PhotoMeasure(Tool):
     # --- the photo
     @property
     def shot(self) -> Optional[Shot]:
-        return self.shots.get(self.page.photo) if self.page else None
+        return self.zero.shot(self.page.photo) if self.page else None
 
     @property
     def _here(self) -> List[Tuple[Measured, float]]:
         return self.done.setdefault(self.page.photo, [])
 
-    def _ask(self) -> None:
-        photo = self.page.photo
-        if photo in self._asked:
-            return
-        self._asked.add(photo)
+    def _measured(self, *spots: Spot) -> Measured:
+        return Measured(self.upright.get_active(), spots, self.zero.cube(self.page.photo))
 
-        def found(shot: Optional[Shot]) -> None:
-            self.shots[photo] = shot
-            self.refresh()
-        detect.camera_of(photo, found)
+    def _camera(self, measured: Measured) -> Camera:
+        return self.shot.on(measured.zero).camera
 
     def _spot(self, x: float, y: float) -> Optional[Spot]:
         """The pixel of the photo at a place in the widget."""
@@ -121,8 +118,13 @@ class PhotoMeasure(Tool):
         spot = self._spot(x, y)
         if not spot:
             return
-        measured = Measured(self.upright.get_active(), (self.start, spot) if self.start else (spot,))
-        if not measured.ends(self.shot.camera):
+        other = labelled(self.marks, x, y)
+        if other:
+            self.start = None
+            self.zero.choose(self.page.photo, other)
+            return
+        measured = self._measured(*((self.start, spot) if self.start else (spot,)))
+        if not measured.ends(self._camera(measured)):
             return
         if self.start and math.dist(self.start, spot) * self.page.canvas.frame()[2] / self.shot.camera.size[0] < 4:
             return  # the second click of two quick ones
@@ -148,8 +150,9 @@ class PhotoMeasure(Tool):
 
     def _drawn(self, measured: Measured) -> Tuple[Spot, ...]:
         """Where its ends are seen: the top of a height is over its foot, not where it was clicked."""
-        ends = measured.ends(self.shot.camera)
-        return tuple(self.shot.camera.spot(end) for end in ends) if ends else measured.spots
+        camera = self._camera(measured)
+        ends = measured.ends(camera)
+        return tuple(camera.spot(end) for end in ends) if ends else measured.spots
 
     def pull(self, dx: float, dy: float) -> None:
         if not self._held:
@@ -160,13 +163,13 @@ class PhotoMeasure(Tool):
         spots = list(measured.spots)
         spots[end] = was[0] + dx / scale, was[1] + dy / scale
         measured = measured._replace(spots=tuple(spots))
-        if measured.ends(self.shot.camera):
+        if measured.ends(self._camera(measured)):
             self._here[index] = measured, self._sure(measured)
             self.refresh()
 
     def _sure(self, measured: Measured) -> float:
         scale = self.page.canvas.frame()[2] / self.shot.camera.size[0]
-        return self.shot.give_or_take(measured.size, READING / scale)
+        return self.shot.on(measured.zero).give_or_take(measured.size, READING / scale)
 
     # --- one step back
     def key(self, name: str) -> bool:
@@ -209,33 +212,36 @@ class PhotoMeasure(Tool):
         if self._photo != self.page.photo:
             self._photo, self.start, self._over, self._held = self.page.photo, None, None, None
         if self.active:
-            self._ask()
+            self.zero.ask(self.page.photo)
         frame, shot = self.page.canvas.frame(), self.shot
         works = self.active and frame and shot and shot.camera
         self.marks.set_visible(bool(works))
         self._tell(shot)
         if not works:
             return
-        view, marks = View(shot.camera, frame, (0., 0., 0.), (1., 1., 1.)), []
+        marks = self.zero.marks(self.page.photo) if len(shot.cubes) > 1 else []
         for measured, sure in self._here:
-            marks.append(self._mark(measured, shot.camera, sure, True))
+            marks.append(self._mark(measured, sure))
         if self.start:
-            measured = Measured(self.upright.get_active(), (self.start, self._over) if self._over else (self.start,))
-            if not measured.ends(shot.camera):
+            measured = self._measured(*((self.start, self._over) if self._over else (self.start,)))
+            if not measured.ends(self._camera(measured)):
                 measured = measured._replace(spots=(self.start,))
-            marks.append(self._mark(measured, shot.camera, None, True))
-        elif self._over and shot.camera.ground(self._over):
-            marks.append(Mark((Point(shot.camera.ground(self._over)),), (), "", None, False))
-        self.marks.show(view.look()._replace(near=1.), marks, None)
+            marks.append(self._mark(measured, None))
+        elif self._over and (at := shot.camera.ground(self._over, self.zero.level(self.page.photo))):
+            marks.append(Mark((Point(at),), (), "", None, False))
+        self.marks.show(self._look(), marks, None)
 
-    @staticmethod
-    def _mark(measured: Measured, camera: Camera, sure: Optional[float], strong: bool) -> Mark:
-        ends, size = measured.ends(camera), measured.size(camera)
+    def _look(self) -> Look:
+        return View(self.shot.camera, self.page.canvas.frame(), (0., 0., 0.), (1., 1., 1.)).look()._replace(near=1.)
+
+    def _mark(self, measured: Measured, sure: Optional[float]) -> Mark:
+        camera, level = self._camera(measured), self.shot.cubes[measured.zero].base[2]
+        ends, size = tuple(add(end, (0., 0., level)) for end in measured.ends(camera)), measured.size(camera)
         text = "" if not size else written(size, sure) if sure is not None else number(size, 0) + " mm"
-        return Mark(tuple(map(Point, ends)), ends if len(ends) == 2 else (), text, None, strong)
+        return Mark(tuple(map(Point, ends)), ends if len(ends) == 2 else (), text, None)
 
     def _tell(self, shot: Optional[Shot]) -> None:
-        known = self.page.photo in self.shots
+        known = self.zero.known(self.page.photo)
         ready = bool(shot and shot.camera)
         self.along.get_parent().set_visible(ready)
         self.clear.set_visible(ready and bool(self.start or self._here))
@@ -251,7 +257,9 @@ class PhotoMeasure(Tool):
         else:
             said = _("Now the other end") if self.start else _("Click one end")
             more = _("Both ends have to be on the surface the cube stands on.")
-        if ready and shot.doubtful:
+        if ready and len(shot.cubes) > 1:
+            more += " " + _("The label above another cube moves 0 to its bottom.")
+        if ready and shot.on(self.zero.cube(self.page.photo)).doubtful:
             more = _("The cube is hard to read in this photo, so take the numbers as rough.")
         self.said.set_label(said)
         self.more.set_label(more)

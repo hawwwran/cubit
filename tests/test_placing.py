@@ -22,6 +22,10 @@ def camera(eye=(900., -1200., 1100.), target=(20., 30., 0.), bend=0.):
     return placing.Camera((4000., 3000.), 2700., bend, turn, tuple(-dot(row, eye) for row in turn))
 
 
+def cube(x=0., y=0., z=0., doubtful=False, spread=0.):
+    return placing.Cube((x, y, z), 30., 100., doubtful, (z - spread, z + spread))
+
+
 def seen(camera, point):
     """In pixels of the photo from its corner, the way cube.py has it."""
     x, y, z = add(tuple(dot(row, point) for row in camera.turn), camera.shift)
@@ -67,11 +71,34 @@ class Placing(unittest.TestCase):
     def test_what_the_script_says_about_a_photo(self):
         c = camera()
         data = {"size": c.size, "f": c.focus, "k1": 0, "R": c.turn, "t": c.shift}
-        shot = placing.Shot.read(json.dumps([{"photo": "a", "camera": data, "shaken": [data] * 3, "doubtful": True}]))
+        shot = placing.Shot.read(json.dumps([{"photo": "a", "camera": data, "shaken": [data] * 3, "doubtful": True, "cubes": {}}]))
         self.assertEqual((shot.camera.size, len(shot.others), shot.doubtful), ((4000., 3000.), 3, True))
         self.assertIsNone(placing.Shot.read('[{"photo": "a", "camera": null}]').camera)
         for text in ("", "[]", "{}", '[{"camera": 5}]'):
             self.assertIsNone(placing.Shot.read(text), text)
+
+    def test_height_zero(self):
+        c = camera()
+        shot = placing.Shot(c, (c, c), False, {"K1": cube(), "K2": cube(300., 50., -200., spread=5.), "K3": cube(-200., 0., -205.), "K4": cube(0., 400., -400., doubtful=True)})
+        self.assertEqual(shot.lowest(), "K2")  # as low as K3 and clearer; K4 may be anywhere
+        self.assertEqual(shot._replace(cubes={"K4": shot.cubes["K4"]}).lowest(), "K4")
+        table = shot.on("K2")
+        for a, b in zip(table.camera.ground(c.spot((300., 50., -200.))), (300., 50., 0.)):
+            self.assertAlmostEqual(a, b, 6)
+        self.assertEqual([round(o.eye[2] - c.eye[2]) for o in table.others], [205, 195])
+        self.assertEqual((table.doubtful, shot.on("K4").doubtful, shot.on("K1").camera), (False, True, c))
+
+    def test_the_grid_is_under_it_all(self):
+        for half in (10., 400., 30000.):
+            shape = [(-half, -half, 5.), (half, half, 5.)]
+            lines = placing.grid(-3., shape, cube(700., 0.).corners(0.))
+            self.assertLess(len(lines), 26)
+            self.assertEqual({p[2] for line in lines for p in line}, {-3.})
+            for i, far in ((0, max(half, 700.)), (1, half)):
+                self.assertGreater(max(p[i] for line in lines for p in line), far)
+                self.assertLess(min(p[i] for line in lines for p in line), -half)
+        for a, b in zip(placing.Stand(100., 0., 90., 40.).footprint((0., 0., 0.), (20., 60., 5.), -7.)[0], (130., -10., -7.)):
+            self.assertAlmostEqual(a, b)
 
     def test_a_model_that_stands_elsewhere(self):
         a = math.radians(35)
@@ -104,7 +131,7 @@ class Placing(unittest.TestCase):
     def test_a_model_first_stands_in_the_photo(self):
         for c in (camera(), camera(target=(500., 300., 0.)), camera(target=(-500., -300., 0.))):
             for half in (50., 1500., 20000.):
-                stand = placing.beside_the_cube(c, (-half, -half, 0.), (half, half, 10.))
+                stand = placing.beside(cube(), c, (-half, -half, 0.), (half, half, 10.))
                 self.assertTrue(all(0 < p < size for p, size in zip(c.spot((stand.x, stand.y, 0.)), c.size)))
         self.assertGreater(math.hypot(stand.x, stand.y), 50)
 

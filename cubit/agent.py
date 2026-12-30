@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Sequence
 
-from .projects import Pin, pins_of
+from .projects import Pin, Size, pins_of, sizes_of
 
 def instructions(toolbox: Path, python: Path, look: str) -> str:
     """`look` names the tool the agent sees pictures with."""
@@ -50,7 +50,7 @@ Nobody can approve a command here, and commands with $ variables, substitutions 
 - Plans: `cube.py solve ... --dxf results/plan.dxf`, or write a richer drawing with ezdxf.
 
 # How to work
-1. Run `detect` on all photos. If no photo shows a cube, or they cannot be used, stop and tell the user exactly what to photograph again.
+1. Run `detect` on all photos. It grades each one from 1 to 10 in `quality`. Do not measure in a photo with `"use": false`, and leave it out of `solve`; you may look at it to understand the scene. The user sees the same grade, so when you left a photo out say so in a few words. In a photo graded 4 to 6 prefer points that better photos show too, and give wider uncertainties. If no photo shows a cube, or they cannot be used, stop and tell the user exactly what to photograph again.
 2. Look at the photos themselves with {look} before you measure. Find each point with `zoom` and read its pixels off the grid; do not estimate them from the whole photo. This decides the accuracy, so be patient here.
 3. Measure with the script, check its warnings and sigma, and read suspicious points again.
 4. Build the result. Whenever you deliver a model or a plan, also put a picture of it in results/. Look at that picture yourself and fix what is wrong before you finish.
@@ -72,7 +72,12 @@ def _marked(pins: Sequence[Pin]) -> List[str]:
             for n, pin in enumerate(pins, 1)]
 
 
-def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins: Sequence[Pin] = ()) -> str:
+def _measured(sizes: Sequence[Size]) -> List[str]:
+    return [f"{size.number}. {size.kind} {size.text}; its places: " + " / ".join(", ".join(f"{photo} ({x:.0f}, {y:.0f})" for photo, (x, y) in place.items()) for place in size.places)
+            for size in sizes]
+
+
+def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins: Sequence[Pin] = (), sizes: Sequence[Size] = ()) -> str:
     """What Claude is told this turn. `history` is given when its own record of the
     conversation is gone and the chat has to be told again."""
     parts = []
@@ -81,14 +86,20 @@ def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins:
         for message in history[-12:]:
             body = message.get("text") or "\n".join(b["text"] for b in message.get("blocks", ()) if b["t"] == "text")
             who = "User" if message["role"] == "user" else "You"
-            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())) + "".join(f"\n[mark {m}]" for m in _marked(pins_of(message))))
+            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())) + "".join(f"\n[mark {m}]" for m in _marked(pins_of(message)))
+                        + "".join(f"\n[measurement {m}]" for m in _measured(sizes_of(message))))
         parts.append("Earlier in this project (your own record of it was lost; work/ has your notes):\n\n" + "\n\n".join(told))
     if photos:
         parts.append("The user added these photos:\n" + "\n".join(f"- {p}" for p in photos))
     if pins:
         parts.append("The user marked these places and speaks of them by their numbers. x and y are parts of the width and height of the photo "
                      "after its EXIF rotation, from the upper left corner; multiply by its size to get pixels, and look there with `zoom`:\n" + "\n".join(_marked(pins)))
+    if sizes:
+        parts.append("The user measured this on the photos with the app and speaks of it by these numbers" + (", which are apart from those of the marks" if pins else "") +
+                     ". It was worked out from all the photos together, so take it as measured; ≈ means that one place is only assumed to be where it seems. "
+                     "The places are pixels after the EXIF rotation, for each end the photos it was found in:\n" + "\n".join(_measured(sizes)))
     parts.append(text or ("Look at the marked places and say what is there and how big it is; ask when it is not clear what is wanted." if pins else
+                          "Look at what was measured and ask what is to be made from it." if sizes else
                           "Look at the new photos and say what can be measured from them."))
     return "\n\n".join(parts)
 

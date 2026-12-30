@@ -34,7 +34,18 @@ row:selected .waiting { color: inherit; }
 .photo picture, picture.photo { border-radius: 12px; }
 .badge { font-size: .74em; font-weight: 700; border-radius: 99px; padding: 1px 8px; margin: 5px; color: #fff; background-color: rgba(20, 30, 32, .62); }
 .badge.found { background-color: #0f7a72; }
-.badge.none { background-color: #b3541e; }
+.badge.none, .badge.fair { background-color: #b3541e; }
+.badge.good { background-color: #2c7d3a; }
+.badge.bad { background-color: #c01c28; }
+menubutton.badge { padding: 0; }
+menubutton.badge > button { min-height: 0; min-width: 0; padding: 1px 8px; border-radius: 99px; background: none; color: inherit; font-weight: 700; border: none; box-shadow: none; }
+menubutton.badge > button:hover, menubutton.badge > button:checked { background-color: alpha(black, .18); }
+.review contents { padding: 14px; font-size: 1rem; font-weight: normal; }
+.review .badge { margin: 0; font-size: .95em; }
+.level { min-width: 9px; min-height: 9px; border-radius: 99px; background-color: #2c7d3a; }
+.level.fair { background-color: #d9731f; }
+.level.bad { background-color: #c01c28; }
+.sizes { padding: 8px 14px; font-size: .92em; }
 .photo-remove { min-width: 24px; min-height: 24px; padding: 0; margin: 4px; border-radius: 99px; color: #fff; background-color: rgba(20, 30, 32, .62); }
 .photo-remove:hover { background-color: rgba(20, 30, 32, .85); }
 
@@ -68,8 +79,8 @@ flowboxchild { padding: 0; }
 .bar { background-color: @popover_bg_color; color: @popover_fg_color; padding: 4px 10px 6px 10px; border-bottom: 1px solid alpha(currentColor, .12); }
 .bar .offer { min-height: 46px; padding: 0 4px; }
 .bar .spacer { margin: 7px 5px; }
-.bar .tight .spacer { margin: 7px 2px; }
-.bar .tight button { padding-left: 7px; padding-right: 7px; min-width: 20px; }
+.bar .tight .spacer { margin: 7px 0; }
+.bar .tight button { padding-left: 4px; padding-right: 4px; min-width: 20px; }
 .bar button.flat:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
 .over { margin: 12px; }
 .over button { background-color: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 6px alpha(black, .16); }

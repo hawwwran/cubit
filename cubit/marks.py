@@ -95,6 +95,9 @@ class Marks(Gtk.Widget):
         return label and label[1]
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        self.draw(snapshot, self.get_width(), self.get_height())
+
+    def draw(self, snapshot: Gtk.Snapshot, width: float, height: float) -> None:
         if not self.look:
             return
         for mark in self.marks:
@@ -114,7 +117,7 @@ class Marks(Gtk.Widget):
                     place = (x1 + x2) / 2, (y1 + y2) / 2
                 else:
                     place = self.look.project(mark.at)
-                self._label(snapshot, mark, place, taken)
+                self._label(snapshot, mark, place, taken, width, height)
 
     def _shape(self, snapshot: Gtk.Snapshot, shape: Shape, width: float, colors=(COLOR, HALO)) -> None:
         if isinstance(shape, (Line, Curve)):
@@ -145,14 +148,15 @@ class Marks(Gtk.Widget):
             path.add_circle(Graphene.Point().init(*place), size)
             snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, rgba(color))
 
-    def _label(self, snapshot: Gtk.Snapshot, mark: Mark, place: Tuple[float, float], taken: List) -> None:
+    def _label(self, snapshot: Gtk.Snapshot, mark: Mark, place: Tuple[float, float], taken: List, room: float, down: float) -> None:
+        """`room` and `down`: how wide and high it is there."""
         layout = self.create_pango_layout(None)
         layout.set_markup(f"<b>{mark.text}</b>")
         width, height = layout.get_pixel_size()
         wide, high = width + 18, height + 8
-        x = max(4, min(self.get_width() - wide - 4, place[0] - wide / 2))
-        y = max(4, min(self.get_height() - high - 4, place[1] - high - 12))
-        while any(x < tx + tw and tx < x + wide and y < ty + th and ty < y + high for (tx, ty, tw, th), _mark in taken) and y < self.get_height():
+        x = max(4, min(room - wide - 4, place[0] - wide / 2))
+        y = max(4, min(down - high - 4, place[1] - high - 12))
+        while any(x < tx + tw and tx < x + wide and y < ty + th and ty < y + high for (tx, ty, tw, th), _mark in taken) and y < down:
             y += high + 3
         taken.append(((x, y, wide, high), mark))
         box = Gsk.RoundedRect()

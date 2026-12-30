@@ -12,7 +12,7 @@ GTK 4 / libadwaita app in Python; `README.md` says what it does and which file d
 - `toolbox/measuring-cube/scripts/scene.py` is the app's, not part of the skill's instructions: `room.py` keeps it running while
   someone measures. After a change in it raise its `VERSION`, or projects keep the old result.
 - What differs between the agents stays in their two modules, behind the interface in `agents.py`.
-- No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `agents.py`, `claude.py`, `codex.py`, `toolbox.py`, `markup.py`, `mesh.py`, `scene.py`, `shapes.py`, `picking.py`, `placing.py`, `turning.py`, `moving.py`, `history.py`, `importing.py`, `host.py`.
+- No GTK in `projects.py`, `settings.py`, `paths.py`, `agent.py`, `agents.py`, `claude.py`, `codex.py`, `toolbox.py`, `markup.py`, `mesh.py`, `scene.py`, `shapes.py`, `picking.py`, `placing.py`, `turning.py`, `moving.py`, `history.py`, `importing.py`, `quality.py`, `host.py`.
 - English is the main language: file names, code, comments, the skill. Czech is a localization and lives in
   `i18n.py`, `[cs]` entries in `data/` and `*.cs.md`; what changes in English changes there too.
 - Every text the user sees goes through `_()` and has a Czech line in `i18n.py`.

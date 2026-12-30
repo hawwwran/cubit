@@ -15,7 +15,7 @@ from . import agent
 from .agents import AGENTS
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
-from .projects import IMAGE_TYPES, Pin, Project, new_files, pins_of, split_question
+from .projects import IMAGE_TYPES, Pin, Project, Size, new_files, pins_of, sizes_of, split_question
 
 log = logging.getLogger("cubit")
 
@@ -113,10 +113,12 @@ class Session(GObject.Object):
     def running(self) -> bool:
         return self.answer is not None
 
-    def send(self, text: str, photos: List[str], pins: Sequence[Pin] = ()) -> None:
+    def send(self, text: str, photos: List[str], pins: Sequence[Pin] = (), sizes: Sequence[Size] = ()) -> None:
         message = {"role": "user", "text": text, "photos": photos, "ts": time.time()}
         if pins:
             message["pins"] = [pin._asdict() for pin in pins]
+        if sizes:
+            message["sizes"] = [size._asdict() for size in sizes]
         self._start(message, list(self.messages))
 
     def again(self) -> None:
@@ -144,7 +146,7 @@ class Session(GObject.Object):
         self._turn, self._told = message, before
         self.emit("message", self.answer)
         self.emit("state")
-        self._run(agent.prompt(message["text"], message["photos"], history, pins_of(message)))
+        self._run(agent.prompt(message["text"], message["photos"], history, pins_of(message), sizes_of(message)))
 
     def stop(self) -> None:
         if not self.running or self._stopping:
@@ -195,7 +197,7 @@ class Session(GObject.Object):
         if error and not self._stopping:
             if self.project.session and AGENTS[self._agent].lost_session(error + stderr) and not self._retried:
                 self._retried, self.project.session = True, ""
-                self._run(agent.prompt(self._turn["text"], self._turn["photos"], self._told, pins_of(self._turn)))
+                self._run(agent.prompt(self._turn["text"], self._turn["photos"], self._told, pins_of(self._turn), sizes_of(self._turn)))
                 return
             log.warning("agent: %s\n%s", error, stderr)
             self.answer["error"] = error

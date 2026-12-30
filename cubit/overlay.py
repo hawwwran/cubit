@@ -245,6 +245,18 @@ class ModelTool(Tool):
                 toast(self.page, _("Could not add {name}").format(name=failed))
         threading.Thread(target=copy, daemon=True).start()
 
+    @property
+    def coming(self) -> bool:
+        return any(model.coming(self.page.photo) for model in self.visible)
+
+    def draw_on(self, snapshot: Gtk.Snapshot, width: float, height: float, scale: float) -> None:
+        for model in self._order:
+            view = model.view(self.page.photo, (0., 0., width, height))
+            if view:
+                snapshot.push_opacity(model.opacity)
+                model.layer.draw_on(snapshot, view, width, height, scale)
+                snapshot.pop()
+
     def close(self) -> None:
         super().close()
         for model in self.models:

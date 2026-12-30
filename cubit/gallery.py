@@ -240,6 +240,14 @@ class Tool(Hand):
 
     def step_back(self) -> None: ...
 
+    @property
+    def coming(self) -> bool:
+        """What it shows over this photo is not all there yet."""
+        return False
+
+    def draw_on(self, snapshot: Gtk.Snapshot, width: float, height: float, scale: float) -> None:
+        """Draws what it shows on the photo of that size, for a picture to be saved. A line is `scale` times as wide as on the screen."""
+
     def dropped(self, _paths: List[Path]) -> bool:
         """Files let go over the photo; False when they are not for this tool."""
         return False
@@ -249,8 +257,10 @@ class Tool(Hand):
 
 
 class GalleryPage(Adw.NavigationPage, Hand):
-    def __init__(self, photos: List[Path], first: Path, tools: Sequence[Tool] = ()):
+    def __init__(self, photos: List[Path], first: Path, tools: Sequence[Tool] = (), on_export: Optional[Callable[[GalleryPage], None]] = None):
+        """`on_export` saves the photo with what the tools show over it."""
         super().__init__(title=first.name)
+        self.on_export = on_export
         self.photos, self.index, self.tools = photos, photos.index(first), tools
         self._closed = self._whole = False
         self._held: Optional[Tool] = None  # it is being pulled
@@ -332,6 +342,10 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.line.append(self.redoing)
         for widget in (widget for tool in self.tools for widget in tool.extra):
             self.line.append(widget)
+        if self.on_export:
+            export = Gtk.Button(icon_name="camera-photo-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Save the photo with the models and measurements that are shown"))
+            export.connect("clicked", lambda *_a: self.on_export(self))
+            self.line.append(export)
         listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Models and measurements"))
         self.split.bind_property("show-sidebar", listed, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
         self.line.append(listed)
@@ -363,6 +377,10 @@ class GalleryPage(Adw.NavigationPage, Hand):
         """Where there is little room, only the one that is on has its name."""
         for button in self._modes:
             button.get_child().set_label(button.label if self.wide or button.get_active() else "")
+
+    @property
+    def coming(self) -> bool:
+        return any(tool.coming for tool in self.tools)
 
     def _dropped(self, _target, files, _x, _y) -> bool:
         paths = [Path(f.get_path()) for f in files.get_files() if f.get_path()]

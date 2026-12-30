@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
 from .placing import Shot
+from .quality import Quality
 from .session import run_lines
 
 _known: Dict[Tuple[str, str], object] = {}  # by the command and the photo; None when it could not be examined
@@ -18,9 +19,16 @@ _queue: List[Tuple[Tuple[str, str], Callable]] = []
 _busy = False
 
 
-def parse(output: str) -> Optional[List[str]]:
+class Found(NamedTuple):
+    """What is known of a photo as it is added."""
+    cubes: List[str]
+    quality: Optional[Quality]
+
+
+def parse(output: str) -> Optional[Found]:
     try:
-        return sorted(json.loads(output)[0]["cubes"])
+        about = json.loads(output)[0]
+        return Found(sorted(about["cubes"]), Quality.read(about.get("quality")))
     except (ValueError, LookupError, TypeError):
         return None
 
@@ -28,7 +36,7 @@ def parse(output: str) -> Optional[List[str]]:
 _READ = {"detect": parse, "camera": Shot.read}
 
 
-def cubes_in(path: Path, done: Callable[[Optional[List[str]]], None]) -> None:
+def examine(path: Path, done: Callable[[Optional[Found]], None]) -> None:
     _ask("detect", path, done)
 
 

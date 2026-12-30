@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from gi.repository import GLib
+from gi.repository import Gdk, GLib, Graphene, Gtk
 
 from . import mesh
 from .i18n import _
@@ -37,6 +37,27 @@ class ModelLayer(SceneView):
         self.set_visible(view is not None)
         self.queue_render()
 
+    def draw_on(self, snapshot: Gtk.Snapshot, view: View, width: int, height: int, scale: float) -> None:
+        """The same in another size, piece by piece: a whole photo would take hundreds of megabytes."""
+        if not self.scene:
+            return
+        self.make_current()
+        for y in range(0, height, PIECE):
+            for x in range(0, width, PIECE):
+                w, h = min(PIECE, width - x), min(PIECE, height - y)
+                self.scene.camera = _InWidget(View(view.camera, (view.frame[0] - x, view.frame[1] - y, *view.frame[2:]), self.model.low, self.model.high), w, h)
+                if self.outlined:
+                    self._find_contour(view.camera.eye)
+                pixels = self.scene.picture(w, h, (lambda: self.scene.outline(w, h, scale)) if self.outlined else None)
+                piece = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED, GLib.Bytes.new(pixels), w * 4)
+                snapshot.append_texture(piece, Graphene.Rect().init(x, y, w, h))
+        self.queue_render()
+
+    def _find_contour(self, eye) -> None:
+        if eye != self._contour_from:
+            self.scene.contour(eye)
+            self._contour_from = eye
+
     def paint(self, width: int, height: int) -> None:
         if not self.view:
             return
@@ -47,10 +68,7 @@ class ModelLayer(SceneView):
         if not self.outlined:
             self.scene.draw(width, height)
             return
-        eye = self.view.camera.eye
-        if eye != self._contour_from:
-            self.scene.contour(eye)
-            self._contour_from = eye
+        self._find_contour(self.view.camera.eye)
         self.scene.outline(width, height, self.get_scale_factor())
 
 
@@ -65,6 +83,7 @@ class _InWidget:
 
 
 OPACITY = .6
+PIECE = 1024  # pixels
 
 
 @dataclass(frozen=True)

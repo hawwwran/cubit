@@ -12,7 +12,7 @@ The cube in a photo gives the scale, the position of the camera and the plane of
 
 ## Procedure
 1. **Preparation:** `pip install numpy scipy opencv-contrib-python pillow` (for HEIC also `pillow-heif`). The script is `scripts/cube.py`, its help is in its header.
-2. **Check the photos:** `python scripts/cube.py detect *.jpg`. Read `warnings`. You need originals with EXIF, not reduced copies from a chat. When a photo cannot be used, say so and describe how to take it again.
+2. **Check the photos:** `python scripts/cube.py detect *.jpg`. Read `quality` and `warnings`. `quality.score` goes from 1 to 10: 7 and more is good, 4 to 6 makes the results less exact, and a photo with `"use": false` spoils them, so do not measure in it. The lowest of its `checks` tells why: `faces` (sides of the cube seen), `size` (px of the pattern), `sharp` (width of a blurred edge, % of the photo), `light` (contrast), `focal`, `fit` (whether the pattern is where it should be) and `exact` (by how many % a metre beside the cube may be off in this photo alone). You need originals with EXIF, not reduced copies from a chat. When a photo cannot be used, say so and describe how to take it again.
 3. **Choose a method:**
 
 | What you measure | Command |

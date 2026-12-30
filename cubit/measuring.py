@@ -14,6 +14,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 from .i18n import number
 from .placing import Rect, Spot
 from .marks import Mark
+from .projects import Size
 from .room import Room, Rooms, Seen, Side
 from .shapes import Curve, Line, Point
 
@@ -38,6 +39,17 @@ class End:
     guessed: bool = False  # the app found it in another photo, but something else may be there as well
     sure: bool = False  # another photo, or the user, says that it is where it seems
 
+    @classmethod
+    def read(cls, data: Dict, folder: Path) -> End:
+        seen = {folder / photo: (float(x), float(y), float(reading)) for photo, (x, y, reading) in data["seen"].items()}
+        on = data["on"] and (str(data["on"][0]), str(data["on"][1]))
+        return cls(next(iter(seen)), seen, on, searched=True, apart=bool(data["apart"]), guessed=bool(data["guessed"]), sure=bool(data["sure"]))
+
+    def write(self, folder: Path) -> Dict:
+        photos = [self.first, *(photo for photo in self.seen if photo != self.first)]
+        return {"seen": {str(photo.relative_to(folder)): [round(v, 2) for v in self.seen[photo]] for photo in photos}, "on": list(self.on) if self.on else None,
+                "apart": self.apart, "guessed": self.guessed, "sure": self.sure}
+
     @property
     def assumed(self) -> bool:
         """Only a guess, or the user's choice of the surface, tells where it is."""
@@ -48,17 +60,40 @@ class End:
 class Taken:
     kind: str
     ends: List[End]
-    room: Room
+    room: Optional[Room]  # None until the photos are known
     value: Optional[float] = None
     give: Optional[float] = None
     wrong: str = ""  # why there is no number: "apart" (an end is not on the surface), "beside" (not over the foot), "unsure"
     known: bool = False
+    said: str = ""  # the last time, for as long as it is not known again
+    hidden: bool = False
+
+    @classmethod
+    def read(cls, data: Dict, folder: Path) -> Optional[Taken]:
+        """None when a photo is gone, or it was not written by `write`."""
+        try:
+            ends = [End.read(end, folder) for end in data["ends"]]
+            if len(ends) != NEEDED[data["kind"]] or not all(photo.is_file() for end in ends for photo in end.seen):
+                return None
+            return cls(data["kind"], ends, None, said=str(data["text"]), hidden=bool(data["hidden"]))
+        except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
+            return None
+
+    def write(self, folder: Path) -> Dict:
+        return {"kind": self.kind, "text": self.said if self.text == "?" else self.text, "hidden": self.hidden, "ends": [end.write(folder) for end in self.ends]}
 
     @property
     def text(self) -> str:
-        if not self.known or self.wrong:
-            return "?" if self.known else ""
+        if not self.known:
+            return self.said
+        if self.wrong:
+            return "?"
         return ("≈ " if self.assumed else "") + written(self.kind, self.value, self.give)
+
+    @property
+    def told(self) -> bool:
+        """There is a number to tell others, and the user has not hidden it."""
+        return self.text not in ("", "?") and not self.hidden
 
     @property
     def assumed(self) -> bool:
@@ -139,7 +174,7 @@ class Measuring:
         self.on_change()
 
     def _fit(self, measured: List[Taken]) -> None:
-        for taken in measured if self.room and self.room.known is not None else ():
+        for taken in measured if self.room and self.room.known else ():
             taken.room = self.of(taken.ends[0].first)
             if all(photo in taken.room.photos for end in taken.ends for photo in end.seen):
                 self._work_out(taken)
@@ -446,6 +481,14 @@ class Measuring:
     # --- the list
     def choose(self, taken: Optional[Taken]) -> None:
         self.chosen = taken
+        if taken:
+            taken.hidden = False
+        self.on_change()
+
+    def hide(self, taken: Taken, hidden: bool) -> None:
+        taken.hidden = hidden
+        if hidden and self.chosen is taken:
+            self.chosen = None
         self.on_change()
 
     def remove(self, taken: Taken) -> None:
@@ -478,6 +521,17 @@ class Measuring:
     def forget(self) -> None:
         self._unfinished()
         self.done, self.chosen = [], None
+
+    # --- from one time to the next
+    def read(self, kept: List[Dict], folder: Path) -> None:
+        self.done = [taken for data in kept if (taken := Taken.read(data, folder))]
+
+    def write(self, folder: Path) -> List[Dict]:
+        return [taken.write(folder) for taken in self.done]
+
+    def sizes(self, folder: Path) -> List[Size]:
+        return [Size(n, taken.kind, taken.text, tuple({str(photo.relative_to(folder)): (round(seen[0], 1), round(seen[1], 1)) for photo, seen in end.seen.items()} for end in taken.ends))
+                for n, taken in enumerate(self.done, 1) if taken.told]
 
     # --- undo
     @property
@@ -513,19 +567,32 @@ class Measuring:
         scale = frame[2] / self.of(photo).sizes[photo][0]
         return lambda spot: (frame[0] + (spot[0] + .5) * scale, frame[1] + (spot[1] + .5) * scale, 0.)
 
-    def marks(self, photo: Path, frame: Optional[Rect], helping: bool, bright: Optional[Taken]) -> List[Mark]:
-        """`helping`: the photo beside, which also shows where the place has to be. `bright` stands out among the rest."""
+    def helps(self, photo: Path, frame: Optional[Rect], beside: bool) -> List[Mark]:
+        """Where a place can be. `beside`: in the photo beside, which also has it for the place found last."""
         if not frame or not self.ready(photo):
             return []
         place, out = self.onto(photo, frame), []
-        end = self._asked_about if helping else self.pending
+        end = self._asked_about if beside else self.pending
         if end and (not end.on or end.assumed) and len(end.lines.get(photo, ())) > 1:
             out.append(Mark((Curve(tuple(map(place, end.lines[photo]))),), (), "", None, None, quiet=end is not self.pending))
         if len(self.guide.get(photo, ())) > 1 and self.ends:
             out.append(Mark((Curve(tuple(map(place, self.guide[photo]))),), (), "", None, None, quiet=True))
-        for taken in sorted((*self.done, *filter(None, [self.trying])), key=lambda one: one is bright):
-            spots = [end.spots.get(photo) for end in taken.ends]
-            out.append(self._mark(taken, [spot and place(spot) for spot in spots], bright))
+        return out
+
+    def marks(self, photo: Path, frame: Optional[Rect], bright: Optional[Taken]) -> List[Mark]:
+        """The measurements. `bright` stands out among the rest, and is there even when it is hidden."""
+        if not frame or not self.ready(photo):
+            return []
+        place = self.onto(photo, frame)
+        shown = [taken for taken in self.done if not taken.hidden or taken is bright]
+        return [self._mark(taken, [spot and place(spot) for spot in (end.spots.get(photo) for end in taken.ends)], bright)
+                for taken in sorted((*shown, *filter(None, [self.trying])), key=lambda one: one is bright)]
+
+    def next_ones(self, photo: Path, frame: Optional[Rect]) -> List[Mark]:
+        """The places of the measurement that is not finished."""
+        if not frame or not self.ready(photo):
+            return []
+        place, out = self.onto(photo, frame), []
         for one in (*self.ends, *filter(None, [self.pending]), *self.waiting):
             spot = one.spots.get(photo) or one.seen.get(photo)
             if spot:

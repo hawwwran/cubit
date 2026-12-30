@@ -35,7 +35,7 @@ def _drawn(model: mesh.Model) -> Optional[Gdk.Texture]:
         context.realize()
         context.make_current()
         scene = Scene(model)
-        pixels = scene.picture(PICTURE)
+        pixels = scene.picture(PICTURE, PICTURE)
         scene.free()
     except (GLib.Error, Unavailable) as error:
         print(f"viewer: {error}", file=sys.stderr)

@@ -13,8 +13,9 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from . import agent, detect
 from .i18n import _, steps
 from .pins import PinnedPhoto, numbered
-from .projects import IMAGE_TYPES, pins_of, split_answers, split_question
+from .projects import IMAGE_TYPES, pins_of, sizes_of, split_answers, split_question
 from .session import INTERRUPTED, Session
+from .takenlist import SizeList
 from .viewer import VIEWED, ModelCard
 from .widgets import FileCard, PhotoGrid, Preview, RichText, hug
 
@@ -51,9 +52,11 @@ class UserMessage(Gtk.Box):
             grid = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)
             for relative in photos:
                 photo = PinnedPhoto(folder / relative, PhotoGrid.LEAST, numbered(pins, relative), on_open=on_look)
-                detect.cubes_in(folder / relative, photo.set_cubes)
+                detect.examine(folder / relative, photo.set_found)
                 grid.append(photo)
             self.append(grid)
+        if sizes := sizes_of(message):
+            self.append(hug(SizeList(sizes), end=True))
         if message.get("text"):
             label = Gtk.Label(label=message["text"], wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, selectable=True,
                               focusable=False, css_classes=["bubble", "mine"])

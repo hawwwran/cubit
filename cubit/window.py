@@ -12,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from . import agents, detect, settings as settings_store, toolbox
 from .chat import ChatView, day
 from .composer import Composer
+from .exporting import export
 from .gallery import GalleryPage, Tool
 from .i18n import _
 from .importing import add_model
@@ -19,7 +20,7 @@ from .onphoto import PhotoMeasure
 from .overlay import ModelTool
 from .pins import PinTool
 from .preferences import Preferences
-from .projects import ADDED_TYPES, Pin, Project, Store, split_question
+from .projects import ADDED_TYPES, Pin, Project, Size, Store, split_question
 from .room import Rooms
 from .session import Session
 from .setup_dialog import SetupDialog, check
@@ -333,7 +334,7 @@ class Window(Adw.ApplicationWindow):
         if self.views.get_visible_page() is self.main:  # not the second half of a double click
             project = self.current.project
             among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path, self._photo_tools() if path.parent.name == "photos" else []))
+            self.views.push(GalleryPage(among if path in among else [path], path, *((self._photo_tools(), export) if path.parent.name == "photos" else ())))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
@@ -342,19 +343,24 @@ class Window(Adw.ApplicationWindow):
         if not photos:
             self.toast(_("This project has no photos"))
         elif self.views.get_visible_page() is self.main:
-            self.views.push(GalleryPage(photos, photos[0], self._photo_tools(model)))
+            self.views.push(GalleryPage(photos, photos[0], self._photo_tools(model), export))
 
     def _photo_tools(self, model: Optional[Path] = None) -> List[Tool]:
         project = self.current.project
         rooms = Rooms(project.path / ".scene.json")
         over = ModelTool(project, Zero(project, rooms), self._find_place, model)
-        return [over, PhotoMeasure(rooms), self._pin_tool(over.shown)]
+        return [over, PhotoMeasure(project, rooms, self._write_sizes), self._pin_tool(over.shown)]
 
     def _pin_tool(self, over: Callable[[], str]) -> PinTool:
-        def write() -> None:
-            self.views.pop_to_page(self.main)
-            self.composer.text.grab_focus()
-        return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, write, over)
+        return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, self._write, over)
+
+    def _write(self) -> None:
+        self.views.pop_to_page(self.main)
+        self.composer.text.grab_focus()
+
+    def _write_sizes(self, sizes: List[Size]) -> None:
+        self.composer.set_sizes(sizes)
+        self._write()
 
     def _find_place(self, model: Path, photo: str) -> None:
         if self.current.running:
@@ -369,15 +375,16 @@ class Window(Adw.ApplicationWindow):
         self._send(None, text.format(name=model.name, photo=photo), [])
 
     # --- talking
-    def _send(self, _composer, text: str, photos: list, pins: Sequence[Pin] = ()) -> None:
+    def _send(self, _composer, text: str, photos: list, pins: Sequence[Pin] = (), sizes: Sequence[Size] = ()) -> None:
         if self.status and not self.status.ready:
             self.composer.set_words(text)
             for photo in photos:
                 self.composer._show_photo(photo)
             self.composer.set_pins(list(pins))
+            self.composer.set_sizes(list(sizes))
             self.show_setup()
             return
-        self.current.send(text, photos, pins)
+        self.current.send(text, photos, pins, sizes)
 
     def _state(self, session: Session) -> None:
         row = self._row(session.project)

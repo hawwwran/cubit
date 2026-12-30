@@ -1,4 +1,6 @@
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +14,7 @@ try:
 except (ImportError, ValueError) as error:
     raise unittest.SkipTest(f"needs GTK: {error}")
 
-from cubit.measuring import Measuring, written  # noqa: E402
+from cubit.measuring import End, Measuring, Taken, written  # noqa: E402
 from cubit.room import Rooms  # noqa: E402
 
 A, B, C = Path("a.jpg"), Path("b.jpg"), Path("c.jpg")
@@ -281,7 +283,7 @@ class Clicks(unittest.TestCase):
             self.distance(at)
         first, second, third = self.it.done
         self.it.choose(second)
-        marks = self.it.marks(A, FRAME, False, second)
+        marks = self.it.marks(A, FRAME, second)
         self.assertEqual([(mark.owner, mark.quiet, bool(mark.text)) for mark in marks], [(first, True, False), (third, True, False), (second, False, True)])
         self.it.remove(second)
         self.assertEqual((self.it.done, self.it.chosen), ([first, third], None))
@@ -290,6 +292,38 @@ class Clicks(unittest.TestCase):
         self.it.choose(first)
         self.assertTrue(self.it.cancel())  # only no longer highlighted
         self.assertEqual((self.it.done, self.it.cancel()), ([first], False))
+
+    def test_hidden_ones(self):
+        self.distance(.1)
+        self.distance(.2)
+        first, second = self.it.done
+        self.it.hide(first, True)
+        self.assertEqual([mark.owner for mark in self.it.marks(A, FRAME, None)], [second])
+        self.assertEqual([mark.owner for mark in self.it.marks(A, FRAME, first)], [second, first])  # its row is pointed at
+        self.assertEqual([size.number for size in self.it.sizes(Path("."))], [2])
+        self.it.choose(first)
+        self.assertFalse(first.hidden)
+
+    def test_kept_with_the_project(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            photos = [folder / f"{n}.jpg" for n in "ab"]
+            for photo in photos:
+                photo.touch()
+            ends = [End(photos[0], {photos[1]: (5., 6., 2.), photos[0]: (1., 2., 3.)}, guessed=True), End(photos[1], {photos[1]: (7., 8., 3.)}, ("K1", "+Z"))]
+            taken = Taken("distance", ends, self.room, 120., 2., known=True, hidden=True)
+            self.it.done = [taken]
+            kept = json.loads(json.dumps(self.it.write(folder)))
+            self.it.read(kept, folder)
+            again, = self.it.done
+            self.assertEqual((again.text, again.known, again.hidden, again.assumed), ("≈ 120 ± 2 mm", False, True, True))
+            self.assertEqual([(end.first, end.seen, end.on, end.guessed) for end in again.ends], [(end.first, end.seen, end.on, end.guessed) for end in ends])
+            self.assertEqual(self.it.write(folder), kept)
+            again.take(None)  # it cannot be worked out this time
+            self.assertEqual((again.text, self.it.write(folder)), ("?", kept))
+            photos[1].unlink()
+            self.it.read([*kept, {}, {"kind": "height", "ends": [1, 2]}], folder)
+            self.assertEqual(self.it.done, [])
 
     def test_steps_back(self):
         self.distance()

@@ -111,6 +111,25 @@ class Projects(Scratch):
         self.assertIn("marked places", agent.prompt("", [], (), pins))
         self.assertIn("[mark 2. photos/b.jpg", agent.prompt("next", [], [message]))
 
+    def test_measurements_go_with_a_message(self):
+        sizes = [projects.Size(1, "distance", "620 ± 3 mm", ({"photos/a.jpg": (10., 20.), "photos/b.jpg": (30., 40.)}, {"photos/a.jpg": (50., 60.)}))]
+        message = json.loads(json.dumps({"role": "user", "text": "Fit it there", "sizes": [size._asdict() for size in sizes]}))
+        self.assertEqual(projects.sizes_of(message), sizes)
+        line = "1. distance 620 ± 3 mm; its places: photos/a.jpg (10, 20), photos/b.jpg (30, 40) / photos/a.jpg (50, 60)"
+        self.assertIn(line, agent.prompt("Fit it there", [], (), (), sizes))
+        self.assertIn(line, agent.prompt("And now?", [], [message]))
+
+    def test_the_grade_of_a_photo(self):
+        from cubit.quality import Quality
+        checks = {"faces": {"score": 3, "value": 1}, "size": {"score": 6, "value": 21}, "light": {"score": 10, "value": 180}, "new": {"score": 1, "value": 0}}
+        bad = Quality.read({"score": 3, "use": False, "checks": checks})
+        self.assertEqual((bad.level, [(row.level, bool(row.tip)) for row in bad.rows()]), ("bad", [("bad", True), ("fair", True), ("good", False)]))
+        self.assertEqual([Quality.read({"score": n, "use": True, "checks": {}}).level for n in (4, 6, 7, 10)], ["fair", "fair", "good", "good"])
+        none = Quality.read({"score": 1, "use": False, "checks": {"cube": {"score": 1, "value": 0}}})
+        self.assertNotEqual(none.verdict, bad.verdict)
+        for data in (None, {}, {"score": "x", "use": True, "checks": {}}):
+            self.assertIsNone(Quality.read(data))
+
     def test_where_models_were_put(self):
         store = projects.Store(self.dir / "p")
         project = store.create("Room")

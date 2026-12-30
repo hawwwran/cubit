@@ -11,20 +11,35 @@ from gi.repository import Gdk, GLib, GObject, Gtk
 from . import detect
 from .i18n import _
 from .pins import PinnedPhoto, numbered
-from .projects import Pin, Project, photo_paths
+from .projects import Pin, Project, Size, photo_paths
+from .takenlist import line
 from .widgets import Photo, choose_photos, toast
+
+
+class _Sizes(Gtk.Overlay):
+    """The measurements that go with the message."""
+
+    def __init__(self, sizes: List[Size], on_remove):
+        super().__init__(css_classes=["photo"], width_request=112, height_request=76, tooltip_text="\n".join(map(line, sizes)))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER, margin_start=8, margin_end=8)
+        box.append(Gtk.Image(icon_name="cubit-ruler-symbolic", pixel_size=20))
+        box.append(Gtk.Label(label=_("Measurements: {count}").format(count=len(sizes)), css_classes=["caption"], ellipsize=3))
+        self.set_child(box)
+        button = Gtk.Button(icon_name="window-close-symbolic", css_classes=["photo-remove"], halign=Gtk.Align.END, valign=Gtk.Align.START, tooltip_text=_("Remove"))
+        button.connect("clicked", lambda *_a: on_remove())
+        self.add_overlay(button)
 
 
 class Composer(Gtk.Box):
     __gsignals__ = {
-        "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object)),  # the text, the photos, the pins
+        "send": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object, object)),  # the text, the photos, the pins, the sizes
         "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["composer"])
         self.project: Optional[Project] = None
-        self._drafts: dict = {}   # project id -> (text, [relative paths], [pins])
+        self._drafts: dict = {}   # project id -> (text, [relative paths], [pins], [sizes])
         self._running = False
         self._copying = 0
 
@@ -33,6 +48,7 @@ class Composer(Gtk.Box):
                                                propagate_natural_height=True, visible=False)
         self.append(self.strip_scroll)
         self.pins: List[Pin] = []
+        self.sizes: List[Size] = []
 
         row = Gtk.Box(spacing=4)
         add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=_("Add photos"), valign=Gtk.Align.END, css_classes=["flat", "circular", "send"])
@@ -63,14 +79,15 @@ class Composer(Gtk.Box):
     # --- project
     def show_project(self, project: Optional[Project], running: bool) -> None:
         if self.project:
-            self._drafts[self.project.id] = (self.words(), self.photos(), self.pins)
+            self._drafts[self.project.id] = (self.words(), self.photos(), self.pins, self.sizes)
         self.project = project
-        text, photos, pins = self._drafts.pop(project.id, ("", [], [])) if project else ("", [], [])
+        text, photos, pins, sizes = self._drafts.pop(project.id, ("", [], [], [])) if project else ("", [], [], [])
         self._clear_photos()
         self.text.get_buffer().set_text(text)
         for relative in photos:
             self._show_photo(relative)
         self.set_pins(pins)
+        self.set_sizes(sizes)
         self.set_running(running)
 
     def set_running(self, running: bool) -> None:
@@ -90,12 +107,12 @@ class Composer(Gtk.Box):
         self.text.grab_focus()
 
     def photos(self) -> List[str]:
-        return [child.relative for child in self.strip if not isinstance(child, PinnedPhoto)]
+        return [child.relative for child in self.strip if isinstance(child, Photo) and not isinstance(child, PinnedPhoto)]
 
     def _clear_photos(self) -> None:
         for child in list(self.strip):
             self.strip.remove(child)
-        self.pins = []
+        self.pins, self.sizes = [], []
         self.strip_scroll.set_visible(False)
 
     def set_pins(self, pins: List[Pin]) -> None:
@@ -115,6 +132,16 @@ class Composer(Gtk.Box):
         self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
         self._refresh()
 
+    def set_sizes(self, sizes: List[Size]) -> None:
+        """What was measured on the photos, for the message being written."""
+        self.sizes = sizes
+        for child in [child for child in self.strip if isinstance(child, _Sizes)]:
+            self.strip.remove(child)
+        if sizes:
+            self.strip.prepend(_Sizes(sizes, lambda: self.set_sizes([])))
+        self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
+        self._refresh()
+
     def _remove_pins(self, photo: PinnedPhoto) -> None:
         self.set_pins([pin for pin in self.pins if pin.photo != photo.relative])
 
@@ -124,7 +151,7 @@ class Composer(Gtk.Box):
         photo.relative = relative
         self.strip.append(photo)
         self.strip_scroll.set_visible(True)
-        detect.cubes_in(path, photo.set_cubes)
+        detect.examine(path, photo.set_found)
 
     def _remove(self, photo) -> None:
         self.project.remove(photo.relative)
@@ -158,8 +185,8 @@ class Composer(Gtk.Box):
                 for relative in done:
                     self._show_photo(relative)
             else:
-                text, waiting, pins = self._drafts.get(project.id, ("", [], []))
-                self._drafts[project.id] = (text, waiting + done, pins)
+                text, waiting, pins, sizes = self._drafts.get(project.id, ("", [], [], []))
+                self._drafts[project.id] = (text, waiting + done, pins, sizes)
             if failed:
                 toast(self, _("Could not add {name}").format(name=failed[0]))
             self._refresh()
@@ -184,7 +211,7 @@ class Composer(Gtk.Box):
             self.button.set_sensitive(self._can_send())
 
     def _can_send(self) -> bool:
-        return bool(self.project and not self._running and not self._copying and (self.words() or self.photos() or self.pins))
+        return bool(self.project and not self._running and not self._copying and (self.words() or self.photos() or self.pins or self.sizes))
 
     def _clicked(self, *_args) -> None:
         if self._running:
@@ -195,10 +222,10 @@ class Composer(Gtk.Box):
     def submit(self) -> None:
         if not self._can_send():
             return
-        text, photos, pins = self.words(), self.photos(), self.pins
+        text, photos, pins, sizes = self.words(), self.photos(), self.pins, self.sizes
         self._clear_photos()
         self.text.get_buffer().set_text("")
-        self.emit("send", text, photos, pins)
+        self.emit("send", text, photos, pins, sizes)
 
     def _key(self, _controller, key, _code, state) -> bool:
         if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK):

@@ -10,7 +10,9 @@ computer does the work, asks when something is unclear, and sends back pictures 
 
 - **Projects** on the left, a chat on the right. Each project is a folder with its photos,
   conversation and results.
-- **Photos are checked as you add them:** each one shows which cube is in it, or that none is.
+- **Photos are checked as you add them:** each one shows which cube is in it, or that none is, and a grade
+  from 1 to 10 for how well it can be measured. Green is good, orange may make the results less exact, and in
+  a red photo the agent does not measure. A click on the grade tells what lowers it and how to take a better one.
 - **A chat as in a messenger:** when the agent needs to know something, it asks and waits; the
   project then says *Waiting for your answer*, and the answers it offers can be clicked.
 - **Nothing is lost** when the work fails or Cubit is closed: *Try again* goes on with it.
@@ -36,9 +38,10 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Measuring on photos:** distances, heights and angles between any places that two photos show.
   Click a place; Cubit works out where all the photos were taken from and looks for the place in
   another one, beside the first. When it is not sure it asks you to point at the place there, on a line
-  where it must be. Every number comes with how exact it is, and all of them are in a list, to highlight
-  or remove. On the plane of a side of a cube, which you choose, one photo is enough; what no other
+  where it must be. Every number comes with how exact it is, and all of them are in a list, to highlight,
+  hide or remove. The list stays with the project; it can be copied as text, or sent to the agent with a message. On the plane of a side of a cube, which you choose, one photo is enough; what no other
   photo confirms is marked with ≈.
+- **Saving a photo with all that:** the models and measurements that are shown, drawn into the photo in its full size.
 - **Measuring and cutting in 3D:** point at an edge, a face or a round part to see its length,
   area or diameter, and click two for the distance or angle between them. A cut shows the inside
   of the model, and what it cuts through can be measured too.
@@ -113,7 +116,7 @@ someone who sets out to break it.
 | `claude.py`, `codex.py` | each agent's command line, limits and output |
 | `agents.py` | their common interface, and which one is used |
 | `toolbox.py`, `toolbox/` | the skill, its scripts, `with-solidcraft.sh` that hands the agent the installed SolidCraft, `setup.sh` that checks and prepares the computer, `skill.sh` that puts the skill into the agent |
-| `detect.py` | the cubes in a photo and the place of its camera, from the skill's script |
+| `detect.py`, `quality.py` | the cubes in a photo, its grade and the place of its camera, from the skill's script; what the grade means |
 | `session.py` | one project's conversation and the run behind it |
 | `mesh.py`, `scene.py`, `sceneview.py`, `viewer.py` | 3MF models: reading them, drawing them with OpenGL, the widget for it, the card and the page that show them |
 | `shapes.py`, `picking.py` | The edges, faces and round parts of a model, its cuts, distances; what the pointer is at |
@@ -122,6 +125,7 @@ someone who sets out to break it.
 | `placing.py`, `standing.py` | where a photo was taken from and a model stands in it, and one model drawn over the photos |
 | `overlay.py`, `modellist.py` | the tool for the models over the photos, and their list |
 | `moving.py`, `turning.py`, `handles.py` | the arrows and the rings: where they are and how far they were pulled, and drawing them |
+| `exporting.py` | saving a photo with what the tools show over it |
 | `history.py` | undo and redo for the tools over the photos |
 | `importing.py` | adding the user's own models |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |

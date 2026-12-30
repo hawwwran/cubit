@@ -19,6 +19,7 @@ from . import markup  # noqa: E402
 from .i18n import _  # noqa: E402
 from .mesh import Unreadable  # noqa: E402
 from .projects import ADDED_TYPES, IMAGE_TYPES, MODEL_TYPES  # noqa: E402
+from .quality import Quality  # noqa: E402
 
 KINDS = {
     ".stl": "3D model for printing", ".3mf": "3D model for printing", ".step": "3D model for CAD", ".stp": "3D model for CAD",
@@ -108,13 +109,14 @@ class Photo(Gtk.Overlay):
     """A square thumbnail, with what the cube detector found once it is known."""
 
     def __init__(self, path: Path, size: int = 96, on_remove: Optional[Callable] = None, on_open: Optional[Callable] = None):
-        super().__init__(css_classes=["photo"], overflow=Gtk.Overflow.HIDDEN, width_request=size, height_request=size,
-                         tooltip_text=path.name)
+        super().__init__(css_classes=["photo"], overflow=Gtk.Overflow.HIDDEN, width_request=size, height_request=size)
         self.path = path
         self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=size, height_request=size, can_shrink=True)
+        self._tell(path.name)
         self.set_child(self.picture)
         self.badge = Gtk.Label(css_classes=["badge"], halign=Gtk.Align.START, valign=Gtk.Align.END, visible=False)
         self.add_overlay(self.badge)
+        self.grade: Optional[Gtk.Widget] = None
         if on_remove:
             button = Gtk.Button(icon_name="window-close-symbolic", css_classes=["photo-remove"], halign=Gtk.Align.END,
                                 valign=Gtk.Align.START, tooltip_text=_("Remove"))
@@ -130,18 +132,60 @@ class Photo(Gtk.Overlay):
             if texture:
                 self.picture.set_paintable(texture)
             else:
-                self.set_child(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=32, opacity=.5))
+                self.set_child(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=32, opacity=.5, tooltip_text=self.picture.get_tooltip_text()))
         load_texture(path, size * 2 if size < 200 else size, loaded)
 
-    def set_cubes(self, cubes: Optional[List[str]]) -> None:
-        """The cubes seen in the photo; None while that is not known."""
+    def _tell(self, tip: str) -> None:
+        """On the picture, not on the whole: there it would also show over the details of the grade."""
+        self.picture.set_tooltip_text(tip)
+        self.get_child() and self.get_child().set_tooltip_text(tip)
+
+    def set_found(self, found) -> None:
+        """What detect.examine says; None while that is not known."""
+        cubes = found.cubes if found else None
+        if self.grade:
+            self.remove_overlay(self.grade)
+            self.grade = None
+        if found and found.quality:
+            self.grade = _grade(found.quality)
+            self.add_overlay(self.grade)
         self.badge.set_visible(cubes is not None)
         if cubes is None:
             return
         self.badge.set_label("\u2002".join(cubes) if cubes else _("No cube"))
         self.badge.set_css_classes(["badge", "found" if cubes else "none"])
-        self.set_tooltip_text(self.path.name if cubes else
-                              _("No cube was found in this photo. It can only be used for looking, not for measuring."))
+        self._tell(self.path.name if cubes else
+                   _("No cube was found in this photo. It can only be used for looking, not for measuring."))
+
+
+def _grade(quality: Quality) -> Gtk.Widget:
+    """The grade of a photo; a click tells what it comes from."""
+    popover = Gtk.Popover(css_classes=["review"])
+    popover.connect("map", lambda *_a: popover.get_child() or popover.set_child(_review(quality)))
+    button = Gtk.MenuButton(child=Gtk.Label(label=f"{quality.score}/10"), popover=popover, halign=Gtk.Align.START, valign=Gtk.Align.START,
+                            css_classes=["badge", quality.level], tooltip_text=_("Quality of the photo. Click for the details."))
+    button.connect("notify::active", lambda *_a: button.set_has_tooltip(not button.get_active()))  # it would cover the details
+    return button
+
+
+def _review(quality: Quality) -> Gtk.Widget:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, width_request=300)
+    top = Gtk.Box(spacing=10)
+    top.append(Gtk.Label(label=f"{quality.score}/10", css_classes=["badge", quality.level], valign=Gtk.Align.CENTER))
+    top.append(Gtk.Label(label=_("Quality of the photo"), xalign=0, css_classes=["heading"]))
+    box.append(top)
+    box.append(Gtk.Label(label=quality.verdict, xalign=0, wrap=True, max_width_chars=40))
+    for level, label, value, tip in quality.rows():
+        line = Gtk.Box(spacing=9)
+        line.append(Gtk.Box(css_classes=["level", level], valign=Gtk.Align.CENTER))
+        line.append(Gtk.Label(label=label, xalign=0, hexpand=True, wrap=True))
+        line.append(Gtk.Label(label=value, xalign=1, css_classes=["dim-label"]))
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        row.append(line)
+        if tip:
+            row.append(Gtk.Label(label=tip, xalign=0, wrap=True, max_width_chars=40, margin_start=18, css_classes=["caption", "dim-label"]))
+        box.append(row)
+    return box
 
 
 def toast(widget: Gtk.Widget, text: str) -> None:
@@ -152,7 +196,19 @@ def toast(widget: Gtk.Widget, text: str) -> None:
 
 
 def save_copy(widget: Gtk.Widget, path: Path) -> None:
-    dialog = Gtk.FileDialog(initial_name=path.name, title=_("Save a copy"))
+    def copy(target: Path, done: Callable[[str], None]) -> None:
+        try:
+            shutil.copyfile(path, target)
+        except OSError as error:
+            done(str(error))
+        else:
+            done("")
+    save_as(widget, path.name, _("Save a copy"), copy)
+
+
+def save_as(widget: Gtk.Widget, name: str, title: str, write: Callable[[Path, Callable[[str], None]], None]) -> None:
+    """Asks where to; write(the file, done) then calls done with "" or with what went wrong."""
+    dialog = Gtk.FileDialog(initial_name=name, title=title)
     downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
     if downloads and os.path.isdir(downloads):
         dialog.set_initial_folder(Gio.File.new_for_path(downloads))
@@ -162,12 +218,11 @@ def save_copy(widget: Gtk.Widget, path: Path) -> None:
             target = source.save_finish(result)
         except GLib.Error:
             return  # closed
-        try:
-            shutil.copyfile(path, target.get_path())
-        except (OSError, TypeError) as error:
-            toast(widget, _("Could not save: {error}").format(error=error))
-        else:
-            toast(widget, _("Saved as {name}").format(name=target.get_basename()))
+        if not target.get_path():
+            toast(widget, _("Could not save: {error}").format(error=target.get_uri()))
+            return
+        write(Path(target.get_path()), lambda error: toast(widget, _("Could not save: {error}").format(error=error) if error else
+                                                           _("Saved as {name}").format(name=target.get_basename())))
     dialog.save(widget.get_root(), None, chosen)
 
 

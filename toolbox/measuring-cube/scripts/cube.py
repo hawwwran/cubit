@@ -132,7 +132,18 @@ def analyse(path, f_arg=None):
         r, t, e, amb = pose(v, K); R = cv2.Rodrigues(r)[0]
         down = min(FACES, key=lambda k: -(R @ FACES[k][0])[1])    # the face that points down the most in the picture
         cubes[c] = dict(r=r, t=t, rms=e, amb=amb, faces=[m['face'] for m in v], px=max(m['px'] for m in v), down=down, ms=v)
-    return dict(path=path, wh=(w, h), f=f, fsrc=src, K=K, cubes=cubes, group=grp)
+    return dict(path=path, wh=(w, h), f=f, fsrc=src, K=K, cubes=cubes, group=grp, **(crisp(img, max(ms, key=lambda m: m['px'])['img']) if ms else {}))
+
+def crisp(img, c):
+    """how wide the step from white to black is at the edges of the pattern (px), and how high (of 255)"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY); blur, step = [], []
+    for k in range(4):
+        p, q = c[k], c[(k+1) % 4]; e = (q-p)/np.linalg.norm(q-p); n = np.array([e[1], -e[0]]); n = n if n @ (p-c.mean(0)) > 0 else -n
+        hw = .8*min((p-c[(k+2) % 4]) @ n, (p-c[(k+3) % 4]) @ n)/6; s = np.linspace(-hw, hw, 65); Y = (p+np.linspace(.1, .9, 40)[:, None]*(q-p))[:, None]+s[:, None]*n
+        I = np.median(cv2.remap(g, Y[..., 0].astype(np.float32), Y[..., 1].astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), 0); lo, hi = I[:8].mean(), I[-8:].mean()
+        step.append(max(0., float(hi-lo)))
+        if hi-lo > 8: u = (I-lo)/(hi-lo); blur.append(float(((u > .1) & (u < .9)).sum()*(s[1]-s[0])))
+    return dict(blur=float(np.median(blur)) if blur else 99., contrast=float(np.median(step)))
 
 def warn(c, s=None):
     w = []
@@ -142,11 +153,42 @@ def warn(c, s=None):
     if c['rms'] > 1.5: w.append('large projection error: blur, wrong f or lens distortion')
     return w
 
+USABLE = 4      # of 10; a photo below that spoils a result more than it helps
+def grade(value, *steps):
+    """1 to 10 between the given (value, grade), in the order of the grades from the best"""
+    x, y = zip(*sorted(steps)); return int(np.clip(round(float(np.interp(value, x, y))), 1, 10))
+
+def quality(s):
+    """How far results from the photo can be trusted, 1 to 10. The worst of the grades decides. They come from real photos
+    that were blurred, reduced and darkened, and from how far the dimensions then were from those of the original."""
+    if not s['cubes']: return dict(score=1, use=False, checks=dict(cube=dict(score=1, value=0)))
+    c = pick(s, ''); v = s['cubes'][c]; n = len(v['faces']); off = metre_off(s, c); detail = 100*s['blur']/max(s['wh'])
+    checks = dict(faces=(n, 10 if n > 2 else 9 if n == 2 else 5 if v['amb'] >= 2 else 3), size=(round(v['px']), grade(v['px'], (40, 10), (30, 8), (15, 5), (8, 3))),
+        sharp=(round(detail, 2), grade(detail, (.12, 10), (.25, 7), (.45, 4), (.8, 2))), light=(round(s['contrast']), grade(s['contrast'], (40, 10), (25, 7), (13, 4), (8, 2))),
+        focal=(s['fsrc'], {'EXIF': 10, 'given': 10, 'ROUGH GUESS': 4}.get(s['fsrc'], 6)), fit=(round(v['rms'], 2), grade(v['rms']/max(v['px'], 30), (.015, 10), (.03, 5), (.05, 3), (.1, 1))),
+        exact=(round(off, 1), grade(off, (1, 10), (1.6, 9), (3, 7), (6, 5), (10, 4), (15, 3), (25, 1))))
+    score = min(g for _, g in checks.values()); return dict(score=score, use=score >= USABLE, checks={k: dict(score=g, value=x) for k, (x, g) in checks.items()})
+
+def metre_off(s, c):
+    """% by which a metre beside the cube, in the plane of its side that is seen best, may be off when it is measured in this photo alone"""
+    v = s['cubes'][c]; R, t = cv2.Rodrigues(v['r'])[0], v['t']; f = max(v['ms'], key=lambda m: m['px'])['face']; n, a, b = FACES[f]; O = n*edge(c)/2; worst = 0.
+    noise = max(.3, .07*s['blur']); cams = list(shaken(s, c, np.random.default_rng(0), 25, noise))
+    for w in (a, -a, b, -b):
+        q = np.array([O, O+1000*w]) @ R.T+t
+        if (q[:, 2] < .2*np.linalg.norm(t)).any(): continue
+        P = q[:, :2]/q[:, 2:]*s['f']+(np.array(s['wh'])-1)/2
+        if (P < 0).any() or (P >= s['wh']).any(): continue
+        L = []
+        for fo, Q, u in cams:
+            X = P-(np.array(s['wh'])-1)/2; D = np.c_[X/fo, np.ones(2)] @ Q; C = -Q.T @ u; k = (edge(c)/2-n @ C)/(D @ n); L.append(np.linalg.norm(np.diff(C+D*k[:, None], axis=0)) if (k > 0).all() else 0.)
+        worst = max(worst, float(np.sqrt(np.mean((np.array(L)/10-100)**2))))
+    return min(worst, 99.) if worst else 5.*max(1, 60/v['px'])/len(v['faces'])       # no metre of it is in the photo
+
 def cmd_detect(a):
     out = []
     for p in a.photos:
         s = analyse(p, a.f)
-        out.append(dict(photo=p, resolution=s['wh'], f_px=round(s['f'], 1), f_source=s['fsrc'], cubes={c: dict(faces=v['faces'], pattern_px=round(v['px'], 1),
+        out.append(dict(photo=p, quality=quality(s), resolution=s['wh'], f_px=round(s['f'], 1), f_source=s['fsrc'], cubes={c: dict(faces=v['faces'], pattern_px=round(v['px'], 1),
             distance_mm=round(float(np.linalg.norm(v['t']))), error_px=round(v['rms'], 2), down=v['down'], warnings=warn(v, s)) for c, v in s['cubes'].items()}))
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
@@ -163,10 +205,10 @@ def ray_plane(P, f, wh, R, t, n, d):
     if (k <= 0).any(): die('the point is not in the given plane (its ray misses it), check the plane and the pixels')
     return C + D*k[:, None]
 
-def shaken(s, c, rng, N):
-    """N possible cameras (f, R, t): corner noise 0.3 px, focal length 2 % (10 % without EXIF)"""
+def shaken(s, c, rng, N, noise=.3):
+    """N possible cameras (f, R, t): corner noise 0.3 px or as given, focal length 2 % (10 % without EXIF)"""
     for _ in range(N):
-        f = s['f']*(1+rng.normal(0, dict(EXIF=.02, given=.005).get(s['fsrc'], .1))); ms = [dict(m, img=m['img']+rng.normal(0, .3, m['img'].shape)) for m in s['cubes'][c]['ms']]
+        f = s['f']*(1+rng.normal(0, dict(EXIF=.02, given=.005).get(s['fsrc'], .1))); ms = [dict(m, img=m['img']+rng.normal(0, noise, m['img'].shape)) for m in s['cubes'][c]['ms']]
         r, t, _, _ = pose(ms, Kmat(f, s['wh'])); yield f, cv2.Rodrigues(r)[0], t
 
 def mc(s, c, fn, click, N=80):

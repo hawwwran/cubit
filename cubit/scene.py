@@ -9,7 +9,7 @@ import ctypes
 import math
 from ctypes import POINTER, byref, c_char_p, c_float, c_int, c_uint, c_void_p
 from array import array
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
 
 from .mesh import Model
 from .shapes import Cut, Vector, add, dot, unit
@@ -585,17 +585,17 @@ class Scene:
         count = len(self.model.facets)
         return Hit(number, None, *place) if number < count else Hit(None, number - count, *place)
 
-    def picture(self, size: int) -> bytes:
-        """Rows of premultiplied RGBA from the top, `size` pixels square."""
+    def picture(self, width: int, height: int, draw: Optional[Callable[[], None]] = None) -> bytes:
+        """Rows of premultiplied RGBA from the top; of what `draw` draws, or the model."""
         gl = self.gl
-        buffers = self._framebuffer(size, size, 0)
-        self.draw(size, size)
-        pixels = ctypes.create_string_buffer(size * size * 4)
-        gl.ReadPixels(0, 0, size, size, RGBA, UNSIGNED_BYTE, pixels)
+        buffers = self._framebuffer(width, height, 0)
+        draw() if draw else self.draw(width, height)
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        gl.ReadPixels(0, 0, width, height, RGBA, UNSIGNED_BYTE, pixels)
         gl.BindFramebuffer(FRAMEBUFFER, 0)
         self._drop(buffers)
-        row, rows = size * 4, pixels.raw
-        return b"".join(rows[y * row:(y + 1) * row] for y in reversed(range(size)))
+        row, rows = width * 4, pixels.raw
+        return b"".join(rows[y * row:(y + 1) * row] for y in reversed(range(height)))
 
     def free(self) -> None:
         self._drop(self._canvas)

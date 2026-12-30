@@ -5,9 +5,9 @@ being measured is kept in measuring.py; here it is shown and clicked."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
 from .beside import Beside
 from .gallery import Canvas, Tool, mode
@@ -15,10 +15,12 @@ from .i18n import _
 from .marks import Mark, Marks, Sheet, covers
 from .measuring import NEEDED, Measuring, Taken
 from .placing import Spot
+from .projects import Project, Size
 from .room import Rooms, Side
 from .shapes import Line
-from .takenlist import KINDS, TakenList
+from .takenlist import KINDS, TakenList, line as told
 from .waiting import Waiting
+from .widgets import toast
 from .zero import Surface, inside
 
 READING = 1.5  # pixels on the screen: how exactly a person points
@@ -31,12 +33,15 @@ OPPOSITE = str.maketrans("+-", "-+")
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self, rooms: Rooms):
+    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None]):
+        """`on_write` goes to the message being written, with the measurements."""
         super().__init__(mode("cubit-ruler-symbolic", _("Measure"), _("Distances, heights and angles on the photos (M)")))
+        self.project, self._on_write, self._unsaved = project, on_write, 0
         self.it = Measuring(rooms, self.refresh)
+        self.it.read(project.measurements(), project.path)
         self.marks, self.surface, self.waiting = Marks(), Surface(), Waiting()
         self.beside = Beside(self._click_beside, lambda step: self.it.turn(self.page.photo, step), self.refresh)
-        self.list = TakenList(self._point, self._choose, self.it.remove, self._forget)
+        self.list = TakenList(self._point, self._choose, self.it.hide, self.it.remove, self._forget, self._copy, self._write)
         self.aside = self.list
         self._photo: Optional[Path] = None
         self._pointed: Optional[Taken] = None  # its row is under the pointer
@@ -76,6 +81,7 @@ class PhotoMeasure(Tool):
 
     def close(self) -> None:
         super().close()
+        self._save()
         self.it.close()
 
     # --- the pointer
@@ -164,6 +170,40 @@ class PhotoMeasure(Tool):
     def step_back(self) -> None:
         self.it.back()
 
+    # --- from one time to the next
+    def _keep(self) -> None:
+        if not self._unsaved:
+            self._unsaved = GLib.timeout_add(700, self._save)
+
+    def _save(self) -> bool:
+        if self._unsaved:
+            GLib.source_remove(self._unsaved)
+            self._unsaved = 0
+        self.project.keep_measurements(self.it.write(self.project.path))
+        return False
+
+    # --- for others
+    def _copy(self) -> None:
+        self.list.get_clipboard().set("\n".join(map(told, self.it.sizes(self.project.path))))
+        toast(self.page, _("The measurements are copied"))
+
+    def _write(self) -> None:
+        self._on_write(self.it.sizes(self.project.path))
+
+    @property
+    def coming(self) -> bool:
+        room = self.it.of(self.page.photo)
+        return any(not taken.hidden for taken in self.it.done) and (not room or room.known is None or
+                   any(not taken.known and not taken.hidden for taken in self.it.done) and bool(self.it.room.known))
+
+    def draw_on(self, snapshot: Gtk.Snapshot, width: float, height: float, scale: float) -> None:
+        marks = Marks()
+        marks.show(Sheet(), self.it.marks(self.page.photo, (0., 0., width / scale, height / scale), None), None)
+        snapshot.save()
+        snapshot.scale(scale, scale)
+        marks.draw(snapshot, width / scale, height / scale)
+        snapshot.restore()
+
     # --- the list
     def _point(self, taken: Optional[Taken]) -> None:
         self._pointed = taken
@@ -198,14 +238,16 @@ class PhotoMeasure(Tool):
         if self._photo != photo:
             self._photo, self._under, self._aside = photo, None, None
             self.it.went()
-        self.marks.set_visible(self.active)
+        if self.active or any(not taken.hidden for taken in self.it.done):
+            self.it.open(self.page.photos)
+        self._keep()
         self.list.show(self.it.done, self._highlighted if self.active else None)
         if not self.active:
             self.beside.set_visible(False)
             self.surface.show(None)
             self.waiting.show("")
+            self.marks.show(Sheet(), self.it.marks(photo, canvas.frame(), self._highlighted) if self.it.room else (), None)
             return
-        self.it.open(self.page.photos)
         other = self.it.other(photo)
         if other:
             self.beside.show(other, _("Photo {number}").format(number=self.page.photos.index(other) + 1), self.it.around(other), len(self.it.others(photo)) > 1)
@@ -230,7 +272,7 @@ class PhotoMeasure(Tool):
         return self._pointed if self._pointed in self.it.done else self.it.chosen
 
     def _shown(self, photo: Path, canvas: Canvas, helping: bool) -> List[Mark]:
-        marks = self.it.marks(photo, canvas.frame(), helping, self._highlighted)
+        marks = [*self.it.helps(photo, canvas.frame(), helping), *self.it.marks(photo, canvas.frame(), self._highlighted), *self.it.next_ones(photo, canvas.frame())]
         if self._aside and not helping:
             marks = [mark._replace(text="") if mark.owner is self._aside[1].owner else mark for mark in marks]
         if self.it.on_surface and not helping and not self.it.ends and canvas.frame() and self.it.ready(photo):

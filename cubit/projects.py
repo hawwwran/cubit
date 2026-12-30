@@ -66,6 +66,23 @@ def pins_of(message: Dict) -> List[Pin]:
     return [Pin.read(data) for data in message.get("pins") or ()]
 
 
+class Size(NamedTuple):
+    """Something the user measured on the photos, as it is told to the agent."""
+    number: int  # in the list beside the photos
+    kind: str
+    text: str
+    places: Tuple[Dict[str, Tuple[float, float]], ...]  # of its ends: pixels of each photo
+
+    @classmethod
+    def read(cls, data: Dict) -> Size:
+        return cls(int(data["number"]), str(data["kind"]), str(data["text"]),
+                   tuple({str(photo): (float(x), float(y)) for photo, (x, y) in place.items()} for place in data["places"]))
+
+
+def sizes_of(message: Dict) -> List[Size]:
+    return [Size.read(data) for data in message.get("sizes") or ()]
+
+
 @dataclass
 class Project:
     path: Path
@@ -203,6 +220,16 @@ class Project:
 
     def keep_zero(self, photo: str, cube: str) -> None:
         self.keep_zeros({**self.zeros(), photo: cube})
+
+    def measurements(self) -> List[Dict]:
+        """What measuring.Taken writes."""
+        kept = self.extra.get("measurements")
+        return [one for one in kept if isinstance(one, dict)] if isinstance(kept, list) else []
+
+    def keep_measurements(self, measurements: List[Dict]) -> None:
+        if measurements != self.measurements():
+            self.extra["measurements"] = measurements
+            self.save()
 
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()

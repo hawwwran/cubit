@@ -85,6 +85,17 @@
   </screenshots>
 
   <releases>
+    <release version="0.4.0" date="2026-12-30T11:34:16Z">
+      <description>
+        <ul>
+          <li>Photos open over the whole window: arrow keys go to the project's other photos, scrolling zooms and Escape closes.</li>
+          <li>The 3MF model can be drawn over the real thing in each measured photo, more or less transparent or as an outline only, to check whether it is right.</li>
+          <li>A model can be placed in a photo of another place that has the cube in it, for example to see a new shelf in the room before making it; its position is saved in the project.</li>
+          <li>Distances on the surface the cube stands on, and heights above it, can be measured with two clicks in a photo, without the agent; each result shows how exact it is.</li>
+          <li>Places can be marked with numbers in a photo and sent with the next message, so you can point the agent to the edge or corner you mean.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-30T10:14:50Z">
       <description>
         <ul>

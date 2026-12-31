@@ -16,6 +16,7 @@ DEFAULTS: Dict[str, Any] = {
     "last_project": "",
     "width": 1080,
     "height": 760,
+    "shelf": True,        # the list of what a project holds, on the right, is shown where there is room for it
     "agent": "",          # "claude" or "codex"; "" takes Claude Code if it is there, else Codex
     # for each agent: the model, "" for its default; the program, "" finds it; the profile
     # folder (CLAUDE_CONFIG_DIR, CODEX_HOME), "" for the usual one

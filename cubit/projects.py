@@ -72,15 +72,24 @@ class Size(NamedTuple):
     kind: str
     text: str
     places: Tuple[Dict[str, Tuple[float, float]], ...]  # of its ends: pixels of each photo
+    name: str = ""  # what the user calls it
 
     @classmethod
     def read(cls, data: Dict) -> Size:
         return cls(int(data["number"]), str(data["kind"]), str(data["text"]),
-                   tuple({str(photo): (float(x), float(y)) for photo, (x, y) in place.items()} for place in data["places"]))
+                   tuple({str(photo): (float(x), float(y)) for photo, (x, y) in place.items()} for place in data["places"]), str(data.get("name") or ""))
 
 
 def sizes_of(message: Dict) -> List[Size]:
     return [Size.read(data) for data in message.get("sizes") or ()]
+
+
+class ModelSet(NamedTuple):
+    """One model in all the formats it was made in."""
+    name: str
+    shown: str  # the 3MF among them, which the app can show; "" when there is none
+    files: Tuple[str, ...]
+    own: bool  # the user's, not a result of the agent
 
 
 @dataclass
@@ -137,17 +146,44 @@ class Project:
         """Copies in a model of the user's. No result has its name: where a model stands is kept by the name."""
         return self._copy(source, "models", self.path / "results")
 
-    def remove_model(self, model: Path) -> None:
-        """One of the user's, with the file it was made from and all that is known about its place."""
-        folder = self.path / "models"
-        if model.parent != folder:
+    def remove_model(self, model: ModelSet) -> None:
+        """In all its formats, with all that is known about its place."""
+        for name in model.files:
+            self.remove(name)
+        if not model.shown:
             return
-        source = folder / model.stem if Path(model.stem).suffix.lower() in ADDED_TYPES else model
-        for file in (model, source, self.path / "work" / f"{model.name}.placed.json"):
-            file.unlink(missing_ok=True)
-        kept = self.extra.get("stands")
-        if isinstance(kept, dict) and kept.pop(model.name, None) is not None:
+        shown = Path(model.shown).name
+        (self.path / "work" / f"{shown}.placed.json").unlink(missing_ok=True)
+        kept, seen = self.extra.get("stands"), self.shown()
+        if isinstance(kept, dict) and kept.pop(shown, None) is not None or model.shown in seen:
+            self.extra["shown"] = [name for name in seen if name != model.shown]
             self.save()
+
+    def remove_photo(self, relative: str) -> None:
+        """With what was measured in it and what was kept for it alone. A photo the agent was given is
+        named in `gone`, for the next message to tell that it is no more."""
+        told = relative in self._told("photos")
+        self.remove(relative)
+        self.extra["measurements"] = [one for one in self.measurements() if relative not in measured_in(one)]
+        self.extra["zeros"] = {photo: cube for photo, cube in self.zeros().items() if photo != relative}
+        stands = self.extra.get("stands")
+        for of_model in stands.values() if isinstance(stands, dict) else ():
+            if isinstance(of_model, dict):
+                of_model.pop(relative, None)
+        if told:
+            self.extra["gone"] = [*self.gone(), relative]
+        self.save()
+
+    def gone(self) -> List[str]:
+        """Photos that were deleted since the agent was last written to."""
+        kept = self.extra.get("gone")
+        return [name for name in kept if isinstance(name, str)] if isinstance(kept, list) else []
+
+    def take_gone(self) -> List[str]:
+        gone = self.gone()
+        if self.extra.pop("gone", None) is not None:
+            self.save()
+        return gone
 
     def _copy(self, source: Path, into: str, *others: Path) -> Path:
         folder = self.path / into
@@ -178,6 +214,26 @@ class Project:
             return (self.path / "work" / f"{Path(name).name}.placed.json").is_file(), made[name][0]
         made = {name: about for name, about in {**self.results(), **self._files("models")}.items() if Path(name).suffix.lower() == ".3mf"}
         return sorted(made, key=rank, reverse=True)
+
+    def model_sets(self) -> List[ModelSet]:
+        """Every model once, with all its formats: first those that can be shown, in the order of `models`, then the rest by name."""
+        sets: Dict[Tuple[str, str], List[str]] = {}
+        for name in (*self.results(), *self._files("models")):
+            path = Path(name)
+            if path.suffix.lower() not in MODEL_TYPES:
+                continue
+            own = path.parts[0] == "models"
+            # One of the user's that is of another kind has a 3MF beside it, named after the whole of its name.
+            beside = own and path.suffix.lower() == ".3mf" and Path(path.stem).suffix.lower() in ADDED_TYPES
+            whole = path.name if own and not beside else path.stem
+            sets.setdefault((str(path.parent), whole), []).append(name)
+        order = self.models()
+        out = []
+        for (folder, whole), files in sets.items():
+            shown = next((name for name in files if name in order), "")
+            files.sort(key=lambda name: (name != shown, name.lower()))
+            out.append(ModelSet(Path(whole).stem if folder.startswith("models") else whole, shown, tuple(files), folder.startswith("models")))
+        return sorted(out, key=lambda one: (order.index(one.shown), "") if one.shown else (len(order), one.name.lower()))
 
     def stands(self, model: str) -> Dict[str, Union[Dict, List[float]]]:
         """Where the user put a model: what placing.Anchor writes, for all the photos under "" and for one
@@ -231,6 +287,18 @@ class Project:
             self.extra["measurements"] = measurements
             self.save()
 
+    def photos_level(self) -> str:
+        """What the photos are good for together, as quality.advice graded them: "" while that is not known of these photos."""
+        kept = self.extra.get("set")
+        known = isinstance(kept, dict) and kept.get("photos") == self.photos() and kept.get("level") in ("good", "fair", "bad")
+        return kept["level"] if known else ""
+
+    def keep_photos_level(self, level: str) -> None:
+        kept = {"photos": self.photos(), "level": level}
+        if self.extra.get("set") != kept:
+            self.extra["set"] = kept
+            self.save()
+
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()
         if self.path.resolve() in target.parents:
@@ -247,6 +315,12 @@ class Project:
                 stat = item.stat()
                 out[str(item.relative_to(self.path))] = (stat.st_mtime_ns, stat.st_size)
         return out
+
+
+def measured_in(measurement: Dict) -> List[str]:
+    """The photos a measurement, as measuring.Taken writes it, has its ends in."""
+    ends = measurement.get("ends")
+    return [photo for end in ends if isinstance(end, dict) and isinstance(end.get("seen"), dict) for photo in end["seen"]] if isinstance(ends, list) else []
 
 
 def split_question(message: Dict) -> Tuple[str, str]:

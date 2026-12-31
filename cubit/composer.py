@@ -171,6 +171,16 @@ class Composer(Gtk.Box):
         self._show_note()
         self._refresh()
 
+    def forget(self, relative: str) -> None:
+        """A photo of the project was deleted: it does not go with the message, nor what was marked or measured in it."""
+        for photo in [child for child in self.strip if isinstance(child, Photo) and child.relative == relative]:
+            self.strip.remove(photo)
+        self.set_pins([pin for pin in self.pins if pin.photo != relative])
+        self.set_sizes([size for size in self.sizes if not any(relative in place for place in size.places)])
+        self.strip_scroll.set_visible(self.strip.get_first_child() is not None)
+        self._show_note()
+        self._refresh()
+
     def add_files(self, paths: List[Path]) -> None:
         photos, other = photo_paths(paths)
         if other:

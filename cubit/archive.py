@@ -131,7 +131,7 @@ def _clean_chat(path: Path) -> None:
                 message[key] = ""
         if "blocks" in message:
             message["blocks"] = [block for block in message["blocks"] if isinstance(block, dict) and isinstance(block.get("t"), str) and isinstance(block.get("text"), str)] if isinstance(message["blocks"], list) else []
-        for key in ("photos", "files"):
+        for key in ("photos", "files", "gone"):
             if key in message:
                 message[key] = [name for name in message[key] if _relative(name)] if isinstance(message[key], list) else []
         if "pins" in message:
@@ -170,6 +170,7 @@ def unpack(source: Path, store: Store) -> Project:
         about.update(name=name, session="",  # the agent's memory of it stayed where it came from
                      created=_when(about.get("created")), updated=_when(about.get("updated")), waiting=about.get("waiting") is True,
                      agent=about["agent"] if isinstance(about.get("agent"), str) else "claude")
+        about.pop("gone", None)  # it would be told to the agent
         if "measurements" in about:
             about["measurements"] = _measured(about["measurements"])
         (fresh / "project.json").write_text(json.dumps(about, indent=2, ensure_ascii=False), encoding="utf-8")

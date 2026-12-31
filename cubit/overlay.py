@@ -8,17 +8,17 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
 from .gallery import Tool, mode
 from .handles import ArrowsDrawn, RingsDrawn
 from .i18n import _, number
 from .importing import add_model
 from .marks import Mark, Marks
-from .modellist import Listed, ModelList
+from .modellist import Listed, ModelList, formats
 from .moving import Arrows, Slide
 from .placing import Shot, Spot, View, grid
-from .projects import ADDED_TYPES, Project, photo_paths
+from .projects import ADDED_TYPES, ModelSet, Project, photo_paths
 from .scene import Look
 from .shapes import Line, Vector
 from .standing import Standing
@@ -30,9 +30,9 @@ from .zero import Surface, Zero, labelled
 class ModelTool(Tool):
     always = True  # a click on a model chooses it
 
-    def __init__(self, project: Project, zero: Zero, on_ask: Callable[[Path, str], None], path: Optional[Path] = None):
+    def __init__(self, project: Project, zero: Zero, on_ask: Callable[[Path, str], None], listing: ModelList, path: Optional[Path] = None):
         """`on_ask` has the agent find where the model stands, in one photo when there is a name.
-        `path` is the model to begin with."""
+        `listing` is the list of the models, which this tool answers for while it is there. `path` is the model to begin with."""
         super().__init__(mode("cubit-move-symbolic", _("Move"), _("Arrows that move the chosen model (G)")),
                          mode("object-rotate-right-symbolic", _("Rotate"), _("Rings that turn and tilt the chosen model (R). They catch at right angles and every 15°; with Shift they do not.")))
         self.moving, self.turning = self.buttons
@@ -40,6 +40,7 @@ class ModelTool(Tool):
         zero.changed.append(self.refresh)
         zero.joined.append(self._joined)
         self.models: List[Standing] = []
+        self._sets: List[ModelSet] = []  # all of the project's, also those that cannot be shown
         self.moved: List[Callable[[], None]] = []  # who wants to know that a model may stand elsewhere
         self.chosen: Optional[Standing] = None  # always one that is shown
         self._begin = path
@@ -56,8 +57,8 @@ class ModelTool(Tool):
         self._began = (0., 0.)
         for widget in (self._words(), self._look_row(), self._stand_row()):
             self.row.append(widget)
-        self.list = ModelList(self._eye, self._pick, self._ask_delete, self._point, lambda: choose_models(self.page, self.dropped))
-        self.aside = self.list
+        self.list = listing
+        listing.driver = self
         self.another = Gtk.Button(icon_name="insert-image-symbolic", tooltip_text=_("Add another photo"), css_classes=["flat"], focus_on_click=False)
         self.another.connect("clicked", lambda *_a: choose_photos(self.page, self.dropped))
         self.extra = [self.another]
@@ -132,6 +133,7 @@ class ModelTool(Tool):
     def offer(self) -> None:
         """The models that there are now; the agent may have made or changed some."""
         paths = [self.project.path / name for name in self.project.models()]
+        self._sets = self.project.model_sets()
         if self.page:
             self.page.note()
         for model in [model for model in self.models if model.path not in paths]:
@@ -166,38 +168,38 @@ class ModelTool(Tool):
         self.chosen, self._hot, self._pulled = model, None, None
         self.refresh()
 
-    def _eye(self, path: Path) -> None:
+    # --- what the list asks for, see modellist.Driver
+    def eye(self, path: Path) -> None:
         model = self._of(path)
-        self._show(model, not model.visible)
-        self.refresh()
+        if model and self.page:
+            self._show(model, not model.visible)
+            self.refresh()
 
-    def _pick(self, path: Path) -> None:
+    def over(self, path: Path) -> None:
+        """Shown and chosen, so that it can be moved."""
         model = self._of(path)
-        self.choose(None if model is self.chosen else model)
+        if model and self.page:
+            self.choose(model)
 
-    def _point(self, path: Optional[Path]) -> None:
-        self._pointed = path
-        self._show_around()
-
-    def _ask_delete(self, path: Path) -> None:
-        dialog = Adw.AlertDialog(heading=_("Delete {name}?").format(name=path.stem), body=_("It will be deleted from this project. The file you added it from stays."))
-        dialog.add_response("cancel", _("Cancel"))
-        dialog.add_response("delete", _("Delete"))
-        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_close_response("cancel")
-        dialog.connect("response", lambda _d, response: response == "delete" and self._delete(path))
-        dialog.present(self.page)
-
-    def _delete(self, path: Path) -> None:
+    def point(self, path: Optional[Path]) -> None:
         if self.page:
-            self.page.note()
-        model = self._of(path)
+            self._pointed = path
+            self._show_around()
+
+    def add(self) -> None:
+        if self.page:
+            choose_models(self.page, self.dropped)
+
+    def delete(self, gone: ModelSet) -> None:
+        if not self.page:
+            return
+        self.page.note()
+        model = self._of(self.project.path / gone.shown) if gone.shown else None
         if model:
             self._show(model, False)
             model.forget()
-        self.project.remove_model(path)
-        if self.page:
-            self.offer()
+        self.project.remove_model(gone)
+        self.offer()
 
     # --- adding
     def dropped(self, paths: List[Path]) -> bool:
@@ -615,10 +617,15 @@ class ModelTool(Tool):
             if not model.known(photo) and not model.stand(photo):
                 return _("Not in this photo")
             return " × ".join(number(side, 0) for side in model.layer.model.size) + " mm"
-        note = (_("Preparing the model") if self._adding else
-                _("There is no model yet. Add your own, or let the agent make one.") if not self.models else
-                _("Working out how the photos fit together, for a more exact place.") if self.zero.joining else "")
-        self.list.show([Listed(model.path, about(model), model.visible, model.own, model.coming(photo)) for model in self.models], self.chosen and self.chosen.path, note)
+        if self.list.driver is not self:
+            return  # another page has it by now
+        note = _("Preparing the model") if self._adding else _("Working out how the photos fit together, for a more exact place.") if self.zero.joining and self.models else ""
+        rows = []
+        for one in self._sets:
+            model = self._of(self.project.path / one.shown) if one.shown else None
+            rows.append(Listed(one, self.project.path, about(model), model.visible, model.coming(photo), not model.visible) if model else
+                        Listed(one, self.project.path, formats(one), None))
+        self.list.show(rows, self.chosen and self.chosen.path, note)
 
     # --- the keyboard
     def key(self, name: str) -> bool:

@@ -8,8 +8,14 @@ computer does the work, asks when something is unclear, and sends back pictures 
 
 ![A 3D model of a table with its measured dimensions](data/screenshots/result.png)
 
-- **Projects** on the left, a chat on the right. Each project is a folder with its photos,
-  conversation and results.
+- **Projects** on the left, a chat in the middle. Each project is a folder with its photos,
+  conversation and results; its card tells how many photos, models and measurements it has. The photos' count
+  is green, orange or red for what they are good for together, and the card of a project whose photos cannot be measured in is pink.
+- **What the project holds** on the right, beside the chat, the photos and the 3D view alike: its photos, its
+  models and what was measured. A click on a photo opens it, on a model its 3D view, on a measurement the photos
+  with that measurement highlighted. Each one has a menu with what can be done with it, each part its own
+  actions in its heading. A model that was made in several formats is one row, and saving it asks which format.
+  A photo can be deleted there; the agent is told with the next message.
 - **Photos are checked as you add them:** each one shows which cube is in it, or that none is, and a grade
   from 1 to 10 for how well it can be measured. Green is good, orange may make the results less exact, and in
   a red photo the agent does not measure. A click on the grade tells what lowers it and how to take a better one.
@@ -23,8 +29,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **3MF models in 3D:** shown with a picture in their colours; a click opens them over the whole
   window, to turn, move and zoom.
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
-- **Models in the photos:** a list beside the photo has the 3MF models of the project. The eye shows or hides
-  each one; a click on it, in the list or in the photo, chooses it, and the bar at the top then sets how
+- **Models in the photos:** the eye in the list on the right shows or hides each 3MF model; a click on it in
+  the photo, or *Show over the photos* in its menu, chooses it, and the bar at the top then sets how
   transparent it is, or shows only its outline. What the agent measured stands over the real thing, to see
   whether it is right. In a photo of another place, with the cube in it, a model can be put where it should
   stand, and it then stands in all the other photos that show the cube too.
@@ -40,8 +46,8 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - **Measuring on photos:** distances, heights, angles and areas between any places that two photos show.
   Click a place; Cubit works out where all the photos were taken from and looks for the place in
   another one, beside the first. When it is not sure it asks you to point at the place there, on a line
-  where it must be. Every number comes with how exact it is, and all of them are in a list, to highlight,
-  hide or remove. The list stays with the project; it can be copied as text, or sent to the agent with a message. On the plane of a side of a cube, which you choose, one photo is enough; what no other
+  where it must be. Every number comes with how exact it is, and all of them are in the list on the right, each with a name
+  (*Line 1* until you give it another with the pencil), to highlight, hide or remove. The list stays with the project; it can be copied as text, or sent to the agent with a message, whole or one measurement. On the plane of a side of a cube, which you choose, one photo is enough; what no other
   photo confirms is marked with ≈. An area is clicked corner by corner and closed at the first one; it comes with the length around it.
 - **Whether it fits:** a measurement can end on a model that stands in the photo, at its corner, its edge or a
   point of its face. It then goes with the model: move the model and the number tells how much room is left.
@@ -52,7 +58,7 @@ computer does the work, asks when something is unclear, and sends back pictures 
 - Work goes on in one project while you look at another.
 - **Projects as files:** *Export* in a project's menu saves it as one zip, with its photos, conversation,
   models and results. *Import project* in the main menu, or the file dropped on the list of projects, takes
-  it in again as a new project, also on another computer. The list shows how many photos and models each project has.
+  it in again as a new project, also on another computer.
 - Czech on a Czech system, English elsewhere.
 
 The cubes (100 mm, printed in two colours) are in [`cube/`](cube/): files to print, how to put
@@ -131,13 +137,14 @@ someone who sets out to break it.
 | `tools3d.py`, `marks.py` | The measuring and cutting tools of the viewer, and what they draw over the model |
 | `gallery.py` | photos over the whole window, with room for tools |
 | `placing.py`, `standing.py` | where a photo was taken from and a model stands in it, and one model drawn over the photos |
-| `overlay.py`, `modellist.py` | the tool for the models over the photos, and their list |
+| `overlay.py` | the tool for the models over the photos |
+| `shelf.py`, `listing.py`, `photolist.py`, `modellist.py`, `takenlist.py` | what a project holds, on the right of the window: the whole of it and who answers for it, what its parts have in common, and the photos, the models and the measurements |
 | `moving.py`, `turning.py`, `handles.py` | the arrows and the rings: where they are and how far they were pulled, and drawing them |
 | `exporting.py` | saving a photo with what the tools show over it |
 | `history.py` | undo and redo for the tools over the photos |
 | `importing.py` | adding the user's own models |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
-| `onphoto.py`, `beside.py`, `takenlist.py` | measuring on photos: the tool, the second photo beside, the list of measurements |
+| `onphoto.py`, `beside.py` | measuring on photos: the tool, the second photo beside |
 | `measuring.py`, `room.py` | what is being measured and what has been, and the script `scene.py` that knows where the photos were taken from |
 | `pins.py` | marking places in a photo for the agent |
 | `window.py`, `chat.py`, `composer.py`, `widgets.py`, `setup_dialog.py`, `preferences.py` | the interface |

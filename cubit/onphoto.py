@@ -18,7 +18,7 @@ from .placing import Spot
 from .projects import Project, Size
 from .room import Rooms, Side
 from .shapes import Line, Point
-from .takenlist import KINDS, TakenList, line as told
+from .takenlist import KINDS, TakenList, Told, line as told
 from .waiting import Waiting
 from .widgets import toast
 from .zero import Surface, inside
@@ -33,20 +33,23 @@ OPPOSITE = str.maketrans("+-", "-+")
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None], models=None):
-        """`on_write` goes to the message being written, with the measurements. `models` is the tool with
-        the models over the photos, so that one can measure to them: its `touch`, `seen` and `moved`."""
+    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None], listing: TakenList, models=None, begin: Optional[int] = None):
+        """`on_write` goes to the message being written, with the measurements. `listing` is the list of them,
+        which this tool answers for while it is there. `models` is the tool with the models over the photos, so
+        that one can measure to them: its `touch`, `seen` and `moved`. `begin` is the measurement to show first:
+        its place among those kept in the project."""
         super().__init__(mode("cubit-ruler-symbolic", _("Measure"), _("Distances, heights, angles and areas on the photos (M)")))
         self.project, self._on_write, self._unsaved = project, on_write, 0
         self.models = models
         if models:
             models.moved.append(self._follow)
         self.it = Measuring(rooms, self.refresh)
-        self.it.read(project.measurements(), project.path)
+        read = self.it.read(project.measurements(), project.path)
+        self._begin: Optional[Taken] = read[begin] if begin is not None and begin < len(read) else None
         self.marks, self.surface, self.waiting = Marks(), Surface(), Waiting()
         self.beside = Beside(self._click_beside, lambda step: self.it.turn(self.page.photo, step), self.refresh)
-        self.list = TakenList(self._point, self._choose, self.it.hide, self.it.remove, self._forget, self._copy, self._write)
-        self.aside = self.list
+        self.list = listing
+        listing.driver = self
         self._photo: Optional[Path] = None
         self._pointed: Optional[Taken] = None  # its row is under the pointer
         self._under: Optional[Side] = None  # the side of a cube under the pointer
@@ -208,13 +211,31 @@ class PhotoMeasure(Tool):
         self.project.keep_measurements(self.it.write(self.project.path))
         return False
 
-    # --- for others
-    def _copy(self) -> None:
-        self.list.get_clipboard().set("\n".join(map(told, self.it.sizes(self.project.path))))
-        toast(self.page, _("The measurements are copied"))
+    # --- what the list asks for, see takenlist.Driver
+    def _sizes(self, taken: Optional[Taken]) -> List[Size]:
+        """As they are told to others: that one, or all."""
+        return [size for size in self.it.sizes(self.project.path) if taken is None or self.it.done[size.number - 1] is taken]
 
-    def _write(self) -> None:
-        self._on_write(self.it.sizes(self.project.path))
+    def copy(self, taken: Optional[Taken] = None) -> None:
+        if self.page:
+            self.list.get_clipboard().set("\n".join(map(told, self._sizes(taken))))
+            toast(self.page, _("The measurements are copied") if taken is None else _("The measurement is copied"))
+
+    def send(self, taken: Optional[Taken] = None) -> None:
+        if self.page:
+            self._on_write(self._sizes(taken))
+
+    def hide(self, taken: Taken, hidden: bool) -> None:
+        if self.page:
+            self.it.hide(taken, hidden)
+
+    def rename(self, taken: Taken, name: str) -> None:
+        if self.page:
+            self.it.rename(taken, name)
+
+    def remove(self, taken: Taken) -> None:
+        if self.page:
+            self.it.remove(taken)
 
     @property
     def coming(self) -> bool:
@@ -230,12 +251,15 @@ class PhotoMeasure(Tool):
         marks.draw(snapshot, width / scale, height / scale)
         snapshot.restore()
 
-    # --- the list
-    def _point(self, taken: Optional[Taken]) -> None:
-        self._pointed = taken
-        self.refresh()
+    def point(self, taken: Optional[Taken]) -> None:
+        if self.page:
+            self._pointed = taken
+            self.refresh()
 
-    def _choose(self, taken: Taken) -> None:
+    def locate(self, taken: Taken) -> None:
+        """Highlights it, in a photo that shows it; once more and it is like the others again."""
+        if not self.page or taken not in self.it.done:
+            return
         if not self.active:
             self.button.set_active(True)
         elif taken is self.it.chosen:
@@ -245,9 +269,21 @@ class PhotoMeasure(Tool):
         if not all(self.page.photo in end.spots for end in taken.ends):
             self.page.go_to(taken.ends[0].first)
 
-    def _forget(self) -> None:
-        self.it.forget()
-        self.refresh()
+    def clear(self) -> None:
+        if self.page:
+            self.it.forget()
+            self.refresh()
+
+    def _show_list(self) -> None:
+        if self.list.driver is self:
+            self.list.show([Told(taken, taken.name, taken.text, taken.kind, taken.hidden, taken.told, self._means(taken)) for taken in self.it.done],
+                           self._highlighted if self.active else None)
+
+    @staticmethod
+    def _means(taken: Taken) -> str:
+        if not taken.assumed:
+            return ""
+        return _("Right if the marks are on the same things in both photos") if any(end.guessed for end in taken.ends) else _("Right if its places lie on the surface")
 
     # --- showing it
     def refresh(self) -> None:
@@ -259,6 +295,9 @@ class PhotoMeasure(Tool):
             self.page.add_layer(self.waiting)
             self.page.beside(self.beside)
             self.flat.set_active(len(self.page.photos) < 2)
+        if self._begin:
+            begin, self._begin = self._begin, None
+            self.locate(begin)
         self.page.touched()
         photo, canvas = self.page.photo, self.page.canvas
         if self._photo != photo:
@@ -267,7 +306,7 @@ class PhotoMeasure(Tool):
         if self.active or any(not taken.hidden for taken in self.it.done):
             self.it.open(self.page.photos)
         self._keep()
-        self.list.show(self.it.done, self._highlighted if self.active else None)
+        self._show_list()
         if not self.active:
             self.beside.set_visible(False)
             self.surface.show(None)

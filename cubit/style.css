@@ -67,7 +67,16 @@ menubutton.badge > button:hover, menubutton.badge > button:checked { background-
 
 .drop { background-color: alpha(@window_bg_color, .97); }
 .drop .area { border: 2px dashed @accent_bg_color; border-radius: 26px; background-color: alpha(@accent_bg_color, .1); margin: 22px; }
-.count { font-size: .74em; font-weight: 700; border-radius: 99px; padding: 0 6px; background-color: alpha(currentColor, .1); }
+.count { font-size: .8em; font-weight: 700; border-radius: 99px; padding: 2px 8px; background-color: alpha(currentColor, .1); }
+.count.good { background-color: #2c7d3a; color: #fff; }
+.count.fair { background-color: #b3541e; color: #fff; }
+.count.bad { background-color: #c01c28; color: #fff; }
+.cards { background: none; padding: 0 8px 8px 8px; }
+.cards > row.project { border-radius: 14px; margin: 3px 0; padding: 0; background-color: alpha(currentColor, .055); }
+.cards > row.project:hover { background-color: alpha(currentColor, .09); }
+.cards > row.project:selected { background-color: alpha(@accent_bg_color, .15); box-shadow: inset 0 0 0 2px alpha(@accent_bg_color, .75); }
+.cards > row.project.poor { background-color: alpha(#e01b24, .13); }
+.cards > row.project.poor:hover { background-color: alpha(#e01b24, .18); }
 .projects:drop(active) { box-shadow: inset 0 0 0 2px @accent_bg_color; }
 .sidebar-title { font-weight: 800; font-size: 1.12em; }
 .hero { font-size: 1.9em; font-weight: 800; }
@@ -101,13 +110,29 @@ flowboxchild { padding: 0; }
 .waiting { background-color: alpha(black, .5); }
 .waiting .card { background-color: @popover_bg_color; color: @popover_fg_color; padding: 20px 26px; margin: 12px; }
 .searching { padding: 7px 14px; margin: 14px; border-radius: 99px; }
-.column { background-color: @popover_bg_color; color: @popover_fg_color; padding: 12px; }
+.shelf { padding: 6px 10px 16px 10px; }
+.listing .fold { padding: 3px 6px 3px 2px; }
+.listing .fold .count { font-weight: 600; }
+.tile { border-radius: 9px; }
+.tile > button { padding: 0; border-radius: 9px; }
+.tile > button picture { border-radius: 9px; }
+.tile.shown { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px #2fb3a8; }
+.tile .badge { margin: 3px; font-size: .68em; padding: 0 6px; }
+.tile-more { min-width: 22px; min-height: 22px; padding: 0; margin: 3px; color: #fff; background-color: rgba(20, 30, 32, .62); opacity: 0; }
+.tile:hover .tile-more, .tile-more:focus-within, .tile-more:checked { opacity: 1; }
+.tile-more > button { min-width: 22px; min-height: 22px; padding: 0; border-radius: 99px; background: none; color: inherit; box-shadow: none; }
+.model-picture { border-radius: 7px; background-color: alpha(currentColor, .07); }
+.listing .measured { padding: 2px 0; }
+.listing .measured .words { padding: 3px 6px; border-radius: 9px; }
+.listing .measured .words:hover { background-color: alpha(currentColor, .07); }
+.listing .pencil { min-width: 20px; min-height: 20px; padding: 0; opacity: .45; }
+.listing .pencil image { -gtk-icon-size: 12px; }
+.listing .row:hover .pencil { opacity: 1; }
+.listing .name-entry { min-height: 24px; }
 .listing .row { border-radius: 9px; }
 .listing .row > button:not(.circular) { padding: 5px 8px; }
 .listing .row.chosen { background-color: alpha(#d94a0d, .16); }
-.listing .row.away > button:not(.circular) { opacity: .55; }
-.listing .number { min-width: 18px; min-height: 18px; border-radius: 99px; background-color: alpha(currentColor, .12); }
-.listing .chosen .number { background-color: #d94a0d; color: #fff; }
+.listing .row.away > button:not(.circular), .listing .row.away > .words { opacity: .55; }
 .beside .name { padding: 4px 11px; border-radius: 99px; font-size: .85em; }
 .strip { background-color: #202425; }
 .thumb { padding: 0; border-radius: 8px; opacity: .55; }

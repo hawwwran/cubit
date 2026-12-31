@@ -1,4 +1,5 @@
-"""The window: projects on the left, the conversation on the right."""
+"""The window: projects on the left, the conversation in the middle, and on the right what the open
+project holds. Photos and models open over the first two; the list on the right stays."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import agents, archive, detect, settings as settings_store, toolbox
 from .chat import ChatView, day
@@ -17,17 +18,24 @@ from .exporting import export
 from .gallery import GalleryPage, Tool
 from .i18n import _
 from .importing import add_model
+from .listing import confirm
 from .onphoto import PhotoMeasure
 from .overlay import ModelTool
 from .pins import PinTool
 from .preferences import Preferences
-from .projects import ADDED_TYPES, Pin, Project, Size, Store, split_question
+from .projects import ADDED_TYPES, Pin, Project, Size, Store, measured_in, split_question
+from .quality import BAD, FAIR, GOOD, advice
 from .room import Rooms
 from .session import Session
 from .setup_dialog import SetupDialog, check
+from .shelf import Shelf, Ways
 from .toolbox import Status
-from .widgets import save_as
+from .viewer import ModelPage
+from .widgets import choose_models, choose_photos, save_as
 from .zero import Zero
+
+LEVELS = {GOOD: _("Good for measuring."), FAIR: _("They can be measured in, with limits. The note under the photos says more."),
+          BAD: _("Not enough to measure in. The note under the photos says what is missing.")}
 
 
 def when(stamp: float) -> str:
@@ -36,28 +44,31 @@ def when(stamp: float) -> str:
 
 
 class ProjectRow(Gtk.ListBoxRow):
+    """A project as a card: its name, what goes on in it, and how much of what it holds."""
+    COUNTS = (("photos", "image-x-generic-symbolic", _("Photos: {count}")), ("models", "cubit-model-symbolic", _("Models: {count}")),
+              ("measurements", "cubit-ruler-symbolic", _("Measurements: {count}")))
+
     def __init__(self, project: Project, menu: Gio.Menu):
-        super().__init__()
+        super().__init__(css_classes=["project"])
         self.project = project
-        box = Gtk.Box(spacing=8, margin_top=8, margin_bottom=8, margin_start=6, margin_end=2)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
-        self.name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.time = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption", "dim-label"])
-        below = Gtk.Box(spacing=5)
-        below.append(self.time)
-        self.counts = {}
-        for kind, icon in (("photos", "image-x-generic-symbolic"), ("models", "cubit-model-symbolic")):
-            pill = self.counts[kind] = Gtk.Box(spacing=3, css_classes=["count"], valign=Gtk.Align.CENTER)
-            pill.append(Gtk.Image(icon_name=icon, pixel_size=11))
-            pill.append(Gtk.Label())
-            below.append(pill)
-        text.append(self.name)
-        text.append(below)
-        box.append(text)
+        self.name = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, css_classes=["heading"])
         self.spinner = Gtk.Spinner(visible=False)
-        box.append(self.spinner)
         self.more = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, css_classes=["flat", "circular"], valign=Gtk.Align.CENTER,
                                    tooltip_text=_("Project menu"), opacity=0)
+        top = Gtk.Box(spacing=6)
+        for widget in (self.name, self.spinner, self.more):
+            top.append(widget)
+        self.time = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption", "dim-label"])
+        pills = Gtk.Box(spacing=6, margin_top=6)
+        self.counts = {}
+        for kind, icon, _words in self.COUNTS:
+            pill = self.counts[kind] = Gtk.Box(spacing=4, css_classes=["count"], valign=Gtk.Align.CENTER)
+            pill.append(Gtk.Image(icon_name=icon, pixel_size=12))
+            pill.append(Gtk.Label())
+            pills.append(pill)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=6, margin_bottom=10, margin_start=12, margin_end=6)
+        for widget in (top, self.time, pills):
+            box.append(widget)
         hover = Gtk.EventControllerMotion()
         hover.connect("enter", lambda *_a: self.more.set_opacity(1))
         hover.connect("leave", lambda *_a: self.more.set_opacity(0))
@@ -66,7 +77,6 @@ class ProjectRow(Gtk.ListBoxRow):
         focus.connect("enter", lambda *_a: self.more.set_opacity(1))
         focus.connect("leave", lambda *_a: self.more.set_opacity(0))
         self.more.add_controller(focus)
-        box.append(self.more)
         self.set_child(box)
         actions = Gio.SimpleActionGroup()
         for name in ("rename", "folder", "export", "delete"):
@@ -80,17 +90,25 @@ class ProjectRow(Gtk.ListBoxRow):
         self.refresh()
 
     def refresh(self, running: bool = False) -> None:
-        self.name.set_label(self.project.name)
-        waiting = self.project.waiting and not running
-        self.time.set_label(_("Working…") if running else _("Waiting for your answer") if waiting else when(self.project.updated))
+        project = self.project
+        self.name.set_label(project.name)
+        waiting = project.waiting and not running
+        self.time.set_label(_("Working…") if running else _("Waiting for your answer") if waiting else when(project.updated))
         self.time.set_css_classes(["caption", "waiting" if waiting else "dim-label"])
         self.spinner.set_visible(running)
         self.spinner.set_spinning(running)
-        for kind, words, count in (("photos", _("Photos: {count}"), len(self.project.photos())), ("models", _("Models: {count}"), len(self.project.models()))):
+        level = project.photos_level()
+        counts = {"photos": len(project.photos()), "models": len(project.model_sets()), "measurements": len(project.measurements())}
+        for kind, _icon, words in self.COUNTS:
             pill = self.counts[kind]
-            pill.set_visible(count > 0)
-            pill.set_tooltip_text(words.format(count=count))
-            pill.get_last_child().set_label(str(count))
+            pill.set_visible(counts[kind] > 0)
+            pill.set_tooltip_text(words.format(count=counts[kind]))
+            pill.get_last_child().set_label(str(counts[kind]))
+        # What the photos are good for together: on their pill, and on the whole card when they are not enough.
+        self.counts["photos"].set_css_classes(["count", level] if level else ["count"])
+        if level:
+            self.counts["photos"].set_tooltip_text(f"{self.COUNTS[0][2].format(count=counts['photos'])}. {LEVELS[level]}")
+        (self.add_css_class if level == BAD else self.remove_css_class)("poor")
 
 
 class Window(Adw.ApplicationWindow):
@@ -103,18 +121,27 @@ class Window(Adw.ApplicationWindow):
         self.status: Optional[Status] = None
         self.current: Optional[Session] = None
         self._closing = False
+        self._grading: set = set()  # the projects whose photos are being looked at for their cards
 
         self.toasts = Adw.ToastOverlay()
         self.split = Adw.OverlaySplitView(min_sidebar_width=230, max_sidebar_width=290, sidebar_width_fraction=.26)
         self.main = Adw.NavigationPage(title="Cubit", child=self.split)
-        self.views = Adw.NavigationView()  # a model opens over everything else
+        self.views = Adw.NavigationView()  # photos and models open over the projects and the conversation
         self.views.add(self.main)
-        self.views.connect("popped", lambda *_a: self.current and self._count(self.current.project))  # models may have come or gone
-        self.toasts.set_child(self.views)
+        self.views.connect("notify::visible-page", self._landed)
+        self.outer = Adw.OverlaySplitView(content=self.views, sidebar=self._shelf(), sidebar_position=Gtk.PackType.END, show_sidebar=False,
+                                          min_sidebar_width=300, max_sidebar_width=300, enable_show_gesture=False, enable_hide_gesture=False)
+        self.outer.connect("notify::show-sidebar", self._listed)
+        self.toasts.set_child(self.outer)
         self.set_content(self.toasts)
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
-        narrow.add_setter(self.split, "collapsed", True)
-        self.add_breakpoint(narrow)
+        # The last one that fits counts. Where the list on the right has no room beside the rest, it comes over it when asked for.
+        for width, narrow in (("1000sp", False), ("720sp", True)):
+            less = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}"))
+            less.add_setter(self.outer, "collapsed", True)
+            less.add_setter(self.outer, "show-sidebar", False)
+            if narrow:
+                less.add_setter(self.split, "collapsed", True)
+            self.add_breakpoint(less)
 
         self.split.set_sidebar(self._sidebar())
         self.split.set_content(self._content())
@@ -154,7 +181,7 @@ class Window(Adw.ApplicationWindow):
         new = Gtk.Button(child=Adw.ButtonContent(icon_name="list-add-symbolic", label=_("New project"), halign=Gtk.Align.START),
                          margin_start=10, margin_end=10, margin_top=4, margin_bottom=8, action_name="win.new-project")
         box.append(new)
-        self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.list = Gtk.ListBox(css_classes=["cards"])
         self.list.connect("row-activated", lambda _l, row: self.open(row.project))
         box.append(Gtk.ScrolledWindow(child=self.list, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
         box.add_css_class("projects")
@@ -177,6 +204,9 @@ class Window(Adw.ApplicationWindow):
         header.pack_start(show)
         self.title = Adw.WindowTitle(title="Cubit")
         header.set_title_widget(self.title)
+        self.listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", tooltip_text=_("Photos, models and measurements"), visible=False)
+        self.outer.bind_property("show-sidebar", self.listed, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        header.pack_end(self.listed)
         self.folder = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text=_("Open the project's folder"), visible=False)
         self.folder.connect("clicked", lambda *_a: self.project_folder(self.current.project))
         header.pack_end(self.folder)
@@ -188,7 +218,7 @@ class Window(Adw.ApplicationWindow):
         self.chat = ChatView(self.composer.set_words, self.show_setup, self.look_at, self.look_at_model)
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda *_a: self.current and self.current.stop())
-        self.composer.connect("photos", lambda *_a: self.current and self._count(self.current.project))
+        self.composer.connect("photos", lambda *_a: self._changed_contents())
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         column.append(self.chat)
         column.append(Adw.Clamp(child=self.composer, maximum_size=804, tightening_threshold=640, margin_start=12, margin_end=12, margin_bottom=14))
@@ -210,6 +240,19 @@ class Window(Adw.ApplicationWindow):
         overlay.add_controller(target)
         view.set_content(overlay)
         return view
+
+    def _shelf(self) -> Gtk.Widget:
+        self.shelf = Shelf(Ways(photo=self.look_at, delete_photo=self.delete_photo, add_photos=self.add_photos, model=self.view_model, over=self.look_at_model,
+                                add_models=lambda: choose_models(self, lambda paths: self._add_models(paths, show=True)), measurement=self.look_at_measurement,
+                                write=self._write_sizes, changed=self._changed_contents, gone=self._gone, told=self.toast))
+        view = Adw.ToolbarView(content=self.shelf)
+        view.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title=_("In the project"))))
+        return view
+
+    def _listed(self, *_args) -> None:
+        """Whether the list on the right is shown is kept, as the user left it where it has room beside the rest."""
+        if self.current and not self.outer.get_collapsed():
+            self.settings["shelf"] = self.outer.get_show_sidebar()
 
     def _drop_area(self) -> Gtk.Widget:
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["area"], hexpand=True, vexpand=True)
@@ -263,6 +306,14 @@ class Window(Adw.ApplicationWindow):
                 self._count(project)
             add_model(project, model, added)
 
+    def add_photos(self) -> None:
+        """Into the photos that are open, or else to the message that is being written."""
+        page = self.views.get_visible_page()
+        if isinstance(page, GalleryPage) and page.tools:
+            choose_photos(self, page.dropped)
+        elif self.current:
+            self.composer.choose()
+
     # --- projects
     def _load(self) -> None:
         projects = self.store.list()
@@ -271,15 +322,55 @@ class Window(Adw.ApplicationWindow):
         last = next((p for p in projects if p.id == self.settings["last_project"]), projects[0] if projects else None)
         if last:
             self.open(last)
+        self._grade_all(sorted(projects, key=lambda project: project is not last))
 
     def _row(self, project: Project) -> Optional[ProjectRow]:
         return next((row for row in self.list if row.project.id == project.id), None)
 
     def _count(self, project: Project) -> None:
-        """Its photos or models may be others now."""
+        """Its photos, models or measurements may be others now."""
         row = self._row(project)
         if row:
             row.refresh(self.session(project).running)
+        if self.current and self.current.project is project:
+            self.shelf.refresh()
+        self._grade(project)
+
+    def _changed_contents(self) -> None:
+        if self.current:
+            self._count(self.current.project)
+
+    def _grade(self, project: Project, then: Optional[Callable[[], None]] = None) -> bool:
+        """Has its photos looked at, for its card to tell what they are good for together. That is kept with the project,
+        so the cube is looked for in each photo only once. False when there is nothing to look at; else `then` follows."""
+        photos = project.photos()
+        if not photos or project.photos_level() or project.id in self._grading:
+            return False
+        self._grading.add(project.id)
+
+        def known(found: list) -> None:
+            self._grading.discard(project.id)
+            said = advice(found)
+            # Not from a part of them: one that could not be examined now may be later, after the setup.
+            if said and all(one and one.quality for one in found) and project.path.is_dir() and project.photos() == photos:
+                project.keep_photos_level(said.level)
+                row = self._row(project)
+                if row:
+                    row.refresh(self.session(project).running)
+            if then:
+                then()
+        detect.examine_all([project.path / name for name in photos], known)
+        return True
+
+    def _grade_all(self, projects: List[Project]) -> None:
+        """One project after another, so that the photos someone is looking at do not wait behind all the others."""
+        waiting = list(projects)
+
+        def step() -> None:
+            while waiting and not self._closing:
+                if self._grade(waiting.pop(0), step):
+                    return
+        step()
 
     def _create(self, name: str) -> Project:
         project = self.store.create(name)
@@ -294,11 +385,16 @@ class Window(Adw.ApplicationWindow):
         return self.sessions[project.id]
 
     def open(self, project: Project) -> None:
+        self._leave()
         self.views.pop_to_page(self.main)
         self.current = self.session(project)
         self.settings["last_project"] = project.id
         self.title.set_title(project.name)
         self.folder.set_visible(True)
+        self.listed.set_visible(True)
+        self.shelf.show(project)
+        if not self.outer.get_collapsed():
+            self.outer.set_show_sidebar(self.settings["shelf"])
         self.pages.set_visible_child_name("project")
         self.chat.show_session(self.current)
         self.composer.show_project(self.current.project, self.current.running)
@@ -408,32 +504,148 @@ class Window(Adw.ApplicationWindow):
                 self.pages.set_visible_child_name("start")
                 self.title.set_title("Cubit")
                 self.folder.set_visible(False)
+                self.listed.set_visible(False)
+                self.shelf.show(None)
+                self.outer.set_show_sidebar(False)
             self.list.remove(self._row(project))
             shutil.rmtree(project.path, ignore_errors=True)
         dialog.connect("response", answered)
         dialog.present(self)
 
+    # --- over the conversation: photos, models
+    def _leave(self) -> None:
+        """What is open over the conversation is about to go: its tools write down what they have, and the list is the shelf's again."""
+        page = self.views.get_visible_page()
+        if isinstance(page, GalleryPage):
+            page.shut()
+            self.shelf.settle(page.tools)
+
+    def _show(self, page: Adw.NavigationPage) -> None:
+        """Over the conversation, in place of what may be there. Back leads to the conversation."""
+        if self.views.get_visible_page() is self.main:
+            self.views.push(page)
+        else:
+            self.views.replace([self.main, page])
+        self._aside()
+
+    def _aside(self) -> None:
+        """Where the list on the right lies over the rest, it goes out of the way of what was chosen in it."""
+        if self.outer.get_collapsed():
+            self.outer.set_show_sidebar(False)
+
+    def _landed(self, *_args) -> None:
+        page = self.views.get_visible_page()
+        self.shelf.viewing = page.path if isinstance(page, ModelPage) else None
+        self.shelf.photos.mark(page.photo if isinstance(page, GalleryPage) else None)
+        self._changed_contents()
+
+    def _gallery(self, photos: List[Path], first: Path, model: Optional[Path] = None, measurement: Optional[int] = None) -> GalleryPage:
+        """The project's photos with the tools over them, which answer for the list on the right until the page is gone."""
+        page = GalleryPage(photos, first, self._photo_tools(model, measurement), export)
+        count = len(photos)
+
+        def went() -> None:
+            nonlocal count
+            self.shelf.photos.mark(page.photo)
+            if len(page.photos) != count:  # one was added there
+                count = len(page.photos)
+                self._changed_contents()
+        page.went.append(went)
+        page.connect("hidden", lambda *_a: self._left(page))
+        self.outer.bind_property("show-sidebar", page.listed, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        return page
+
+    def _left(self, page: GalleryPage) -> None:
+        """Its tools have written down what they had."""
+        self.shelf.settle(page.tools)
+        self._changed_contents()
+
     def look_at(self, path: Path) -> None:
         """A photo among the others of the project, a picture among the other results."""
-        if self.views.get_visible_page() is self.main:  # not the second half of a double click
-            project = self.current.project
-            among = [project.path / name for name in (project.photos() if path.parent.name == "photos" else project.pictures())]
-            self.views.push(GalleryPage(among if path in among else [path], path, *((self._photo_tools(), export) if path.parent.name == "photos" else ())))
+        page = self.views.get_visible_page()
+        if isinstance(page, GalleryPage) and path in page.photos:  # also the second half of a double click
+            page.go_to(path)
+            self._aside()
+            return
+        project = self.current.project
+        own = path.parent.name == "photos"
+        among = [project.path / name for name in (project.photos() if own else project.pictures())]
+        self._leave()
+        self._show(self._gallery(among, path) if own and path in among else GalleryPage(among if path in among else [path], path))
 
     def look_at_model(self, model: Path) -> None:
         """A model over the photos of the project."""
-        project = self.current.project
+        project, page = self.current.project, self.views.get_visible_page()
+        over = next((tool for tool in page.tools if isinstance(tool, ModelTool)), None) if isinstance(page, GalleryPage) else None
         photos = [project.path / name for name in project.photos()]
-        if not photos:
+        if over:
+            over.over(model)
+        elif not photos:
             self.toast(_("This project has no photos"))
-        elif self.views.get_visible_page() is self.main:
-            self.views.push(GalleryPage(photos, photos[0], self._photo_tools(model), export))
+        else:
+            self._leave()
+            self._show(self._gallery(photos, photos[0], model=model))
 
-    def _photo_tools(self, model: Optional[Path] = None) -> List[Tool]:
+    def look_at_measurement(self, place: int) -> None:
+        """One of those kept in the project, highlighted in the photos, with the tool that measures on."""
+        project = self.current.project
+        kept, photos = project.measurements(), [project.path / name for name in project.photos()]
+        first = next((project.path / name for name in measured_in(kept[place]) if project.path / name in photos), None) if place < len(kept) else None
+        if not first:
+            self.toast(_("The photo it was measured in is gone"))
+            return
+        self._leave()
+        self._show(self._gallery(photos, first, measurement=place))
+
+    def view_model(self, model: Path) -> None:
+        """A model in 3D."""
+        page = self.views.get_visible_page()
+        if not isinstance(page, ModelPage) or page.path != model:
+            self._leave()
+            self._show(ModelPage(model))
+
+    def delete_photo(self, photo: Path) -> None:
+        project = self.current.project
+        if self.current.running:
+            self.toast(_("The agent is still working. Try it when it is done."))
+            return
+        relative = str(photo.relative_to(project.path))
+        count = sum(relative in measured_in(one) for one in project.measurements())
+        body = _("It will be deleted from this project for good.") + (" " + _("What was measured in it goes with it: {count}.").format(count=count) if count else "")
+        confirm(self, _("Delete {name}?").format(name=photo.name), body, lambda: self._delete_photo(project, photo, relative))
+
+    def _delete_photo(self, project: Project, photo: Path, relative: str) -> None:
+        if not self.current or self.current.project is not project or self.current.running:
+            return
+        page = self.views.get_visible_page()
+        shown = isinstance(page, GalleryPage) and photo in page.photos
+        place, seen = (page.photos.index(photo), page.photo) if shown else (0, None)
+        if shown:
+            self._leave()  # before the photo goes, so that what was measured in it does not come back
+        project.remove_photo(relative)
+        self.composer.forget(relative)
+        self.chat.show_session(self.current)
+        if shown:
+            rest = [project.path / name for name in project.photos()]
+            if rest and page.tools:
+                self.views.replace([self.main, self._gallery(rest, seen if seen in rest else rest[min(place, len(rest) - 1)])])
+            else:
+                self.views.pop_to_page(self.main)
+        self._changed_contents()
+
+    def _gone(self) -> None:
+        """A model was deleted: the conversation showed it, and it may be the one that is open."""
+        page = self.views.get_visible_page()
+        if isinstance(page, ModelPage) and not page.path.is_file():
+            self.views.pop_to_page(self.main)
+        self.chat.show_session(self.current)
+        self._changed_contents()
+
+    def _photo_tools(self, model: Optional[Path] = None, measurement: Optional[int] = None) -> List[Tool]:
         project = self.current.project
         rooms = Rooms(project.path / ".scene.json")
-        over = ModelTool(project, Zero(project, rooms), self._find_place, model)
-        return [over, PhotoMeasure(project, rooms, self._write_sizes, over), self._pin_tool(over.shown)]
+        over = ModelTool(project, Zero(project, rooms), self._find_place, self.shelf.models, model)
+        return [over, PhotoMeasure(project, rooms, self._write_sizes, self.shelf.measurements, over, measurement), self._pin_tool(over.shown)]
 
     def _pin_tool(self, over: Callable[[], str]) -> PinTool:
         return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, self._write, over)
@@ -481,6 +693,8 @@ class Window(Adw.ApplicationWindow):
         if session is self.current:
             self.composer.set_running(session.running)
             self.composer.set_asked(session.project.waiting)
+            if not session.running:
+                self.shelf.refresh()  # there may be new models
             page = self.views.get_visible_page()
             for tool in page.tools if isinstance(page, GalleryPage) and not session.running else ():
                 if isinstance(tool, ModelTool):
@@ -513,8 +727,13 @@ class Window(Adw.ApplicationWindow):
         detect.forget_cameras()
 
     # --- window
-    def toast(self, text: str) -> None:
-        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4))
+    def toast(self, text: str, undo: Optional[Callable[[], None]] = None) -> None:
+        """`undo` takes back what the line tells of, for as long as it is there."""
+        toast = Adw.Toast(title=GLib.markup_escape_text(text), timeout=6 if undo else 4)
+        if undo:
+            toast.set_button_label(_("Undo"))
+            toast.connect("button-clicked", lambda *_a: undo())
+        self.toasts.add_toast(toast)
 
     def _close(self, *_args) -> bool:
         running = [s for s in self.sessions.values() if s.running]

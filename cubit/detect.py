@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .host import host_cmd
 from .paths import toolbox_dir, venv_python
@@ -40,6 +40,20 @@ _READ = {"detect": parse, "camera": Shot.read}
 
 def examine(path: Path, done: Callable[[Optional[Found]], None]) -> None:
     _ask("detect", path, done)
+
+
+def examine_all(paths: Sequence[Path], done: Callable[[List[Optional[Found]]], None]) -> None:
+    """done(what was found in each, in their order), once that is known of all of them."""
+    found: Dict[int, Optional[Found]] = {}
+
+    def tell(place: int, one: Optional[Found]) -> None:
+        found[place] = one
+        if len(found) == len(paths):
+            done([found[n] for n in range(len(paths))])
+    if not paths:
+        done([])
+    for place, path in enumerate(paths):
+        examine(path, lambda one, place=place: tell(place, one))
 
 
 def camera_of(path: Path, done: Callable[[Optional[Shot]], None]) -> None:

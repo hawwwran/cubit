@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
@@ -187,7 +187,7 @@ class Canvas(Gtk.Widget):
         self._pinched = scale
 
 
-WIDE = 900  # pixels, a page with room for the list beside the photo
+WIDE = 760  # pixels, a page with room for the names of the tools, and for what one offers in a line
 
 
 def mode(icon: str, label: str, tip: str) -> Gtk.ToggleButton:
@@ -198,7 +198,7 @@ def mode(icon: str, label: str, tip: str) -> Gtk.ToggleButton:
 
 class Tool(Hand):
     """Something to do with the photos: a button in the bar at the top, or more of them for its ways of
-    working, of which one is on in the whole bar; below them a row; and something in the panel on the side."""
+    working, of which one is on in the whole bar; and below them a row."""
     alone = False  # it needs every click
     always = False  # gets the pointer also while no tool is on
 
@@ -206,7 +206,6 @@ class Tool(Hand):
         self.page: Optional[GalleryPage] = None
         self.buttons, self.button = buttons, buttons[0]
         self.row = Gtk.Box(spacing=12)
-        self.aside: Optional[Gtk.Widget] = None
         self.extra: List[Gtk.Widget] = []  # more buttons, at the end of the bar
 
     @property
@@ -262,6 +261,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
         super().__init__(title=first.name)
         self.on_export = on_export
         self.photos, self.index, self.tools = photos, photos.index(first), tools
+        self.went: List[Callable[[], None]] = []  # who wants to know that another photo is shown, or that there is one more
         self._closed = self._whole = False
         self._held: Optional[Tool] = None  # it is being pulled
         self.history = History(tools)
@@ -295,10 +295,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
         self.desk.append(self.stage)
         content.append(self.desk)
         content.append(self._strip())
-        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, css_classes=["column"])
-        self.split = Adw.OverlaySplitView(content=content, sidebar=self.side, sidebar_position=Gtk.PackType.END, show_sidebar=bool(tools), min_sidebar_width=290,
-                                          max_sidebar_width=290, enable_show_gesture=False, enable_hide_gesture=False)
-        view = Adw.ToolbarView(content=self.split)
+        view = Adw.ToolbarView(content=content)
         view.add_top_bar(header)
         if tools:
             view.add_top_bar(self._bar())
@@ -329,8 +326,6 @@ class GalleryPage(Adw.NavigationPage, Hand):
                 self._modes.append(button)
                 self.line.append(button)
                 button.connect("toggled", self._toggled)
-            if tool.aside:
-                self.side.append(tool.aside)
             if tool is not self.tools[-1]:
                 self.line.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, css_classes=["spacer"]))
         self.line.append(Gtk.Box(hexpand=True))
@@ -346,10 +341,9 @@ class GalleryPage(Adw.NavigationPage, Hand):
             export = Gtk.Button(icon_name="camera-photo-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Save the photo with the models and measurements that are shown"))
             export.connect("clicked", lambda *_a: self.on_export(self))
             self.line.append(export)
-        listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Models and measurements"))
-        self.split.bind_property("show-sidebar", listed, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
-        self.line.append(listed)
-        self.idle = Gtk.Label(label=_("Click a model in the photo or in the list to change it, or choose what to do."), xalign=0, wrap=True, css_classes=["dim-label"])
+        self.listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Photos, models and measurements"))
+        self.line.append(self.listed)  # the window ties it to the list on its right
+        self.idle = Gtk.Label(label=_("Click a model in the photo to change it, or choose what to do."), xalign=0, wrap=True, css_classes=["dim-label"])
         self.offer = Gtk.Box(css_classes=["offer"])
         for widget in (self.idle, *(tool.row for tool in self.tools)):
             widget.set_hexpand(True)
@@ -361,11 +355,10 @@ class GalleryPage(Adw.NavigationPage, Hand):
         return bar
 
     def _fit(self) -> None:
-        """The bar and the panel as wide as there is room for."""
+        """The bar as wide as there is room for."""
         wide = self.get_width() >= WIDE
         if self.tools and wide != self.wide:
             self.wide = wide
-            self.split.set_collapsed(not wide)
             for tool in self.tools:
                 tool.row.set_orientation(Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL)
                 tool.row.set_spacing(16 if wide else 6)
@@ -434,6 +427,8 @@ class GalleryPage(Adw.NavigationPage, Hand):
             if i == index:
                 GLib.idle_add(self._reveal, thumb)
         self._load(path, SOON)
+        for told in self.went:
+            told()
 
     def _load(self, path: Path, size: Optional[int]) -> None:
         def loaded(texture):
@@ -604,7 +599,13 @@ class GalleryPage(Adw.NavigationPage, Hand):
             adjustment.set_value(bounds.get_x() + bounds.get_width() / 2 - adjustment.get_page_size() / 2)
         return False
 
+    def shut(self) -> None:
+        """Before it is gone from the screen: its tools let go and write down what they have."""
+        self._hidden()
+
     def _hidden(self, *_args) -> None:
+        if self._closed:
+            return
         self._closed = True
         if self._watch:
             GLib.source_remove(self._watch)

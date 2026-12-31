@@ -73,22 +73,24 @@ def _marked(pins: Sequence[Pin]) -> List[str]:
 
 
 def _measured(sizes: Sequence[Size]) -> List[str]:
-    return [f"{size.number}. {size.kind} {size.text}; its places: " + " / ".join(", ".join(f"{photo} ({x:.0f}, {y:.0f})" for photo, (x, y) in place.items()) for place in size.places)
+    return [f"{size.number}. {size.kind} {size.text}" + (f', named "{size.name}"' if size.name else "") + "; its places: " + " / ".join(", ".join(f"{photo} ({x:.0f}, {y:.0f})" for photo, (x, y) in place.items()) for place in size.places)
             for size in sizes]
 
 
-def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins: Sequence[Pin] = (), sizes: Sequence[Size] = ()) -> str:
+def prompt(text: str, photos: Sequence[str], history: Sequence[Dict] = (), pins: Sequence[Pin] = (), sizes: Sequence[Size] = (), gone: Sequence[str] = ()) -> str:
     """What Claude is told this turn. `history` is given when its own record of the
-    conversation is gone and the chat has to be told again."""
+    conversation is gone and the chat has to be told again. `gone` are photos the user deleted."""
     parts = []
     if history:
         told = []
         for message in history[-12:]:
             body = message.get("text") or "\n".join(b["text"] for b in message.get("blocks", ()) if b["t"] == "text")
             who = "User" if message["role"] == "user" else "You"
-            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())) + "".join(f"\n[mark {m}]" for m in _marked(pins_of(message)))
+            told.append(f"{who}: {body[:1500]}" + "".join(f"\n[photo {p}]" for p in message.get("photos", ())) + "".join(f"\n[deleted photo {p}]" for p in message.get("gone", ())) + "".join(f"\n[mark {m}]" for m in _marked(pins_of(message)))
                         + "".join(f"\n[measurement {m}]" for m in _measured(sizes_of(message))))
         parts.append("Earlier in this project (your own record of it was lost; work/ has your notes):\n\n" + "\n\n".join(told))
+    if gone:
+        parts.append("The user deleted these photos from the project. Leave them out from now on, also of what you already worked out with them:\n" + "\n".join(f"- {p}" for p in gone))
     if photos:
         parts.append("The user added these photos:\n" + "\n".join(f"- {p}" for p in photos))
     if pins:

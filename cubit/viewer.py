@@ -45,6 +45,11 @@ def _drawn(model: mesh.Model) -> Optional[Gdk.Texture]:
     return Gdk.MemoryTexture.new(PICTURE, PICTURE, Gdk.MemoryFormat.R8G8B8A8_PREMULTIPLIED, GLib.Bytes.new(pixels), PICTURE * 4)
 
 
+def picture_of(path: Path, done: Callable[[Optional[Gdk.Texture]], None]) -> None:
+    """done(the picture that is kept inside a 3MF, or None when it has none), on the main thread."""
+    in_background(lambda: _texture(mesh.thumbnail(path)), done)
+
+
 class ModelCard(Gtk.Box):
     """A model among the results: its picture, which opens the viewer, over the usual file card."""
 

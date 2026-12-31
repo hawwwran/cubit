@@ -14,7 +14,7 @@ try:
 except (ImportError, ValueError) as error:
     raise unittest.SkipTest(f"needs GTK: {error}")
 
-from cubit.measuring import End, Held, Measuring, Taken, written  # noqa: E402
+from cubit.measuring import End, Held, Measuring, Taken, free_name, named, sizes_of, written  # noqa: E402
 from cubit.room import Rooms  # noqa: E402
 
 A, B, C = Path("a.jpg"), Path("b.jpg"), Path("c.jpg")
@@ -293,6 +293,36 @@ class Clicks(unittest.TestCase):
         self.assertTrue(self.it.cancel())  # only no longer highlighted
         self.assertEqual((self.it.done, self.it.cancel()), ([first], False))
 
+    def test_names(self):
+        for at in (.1, .2, .3):
+            self.distance(at)
+        first, second, third = self.it.done
+        self.assertEqual([taken.name for taken in self.it.done], ["Line 1", "Line 2", "Line 3"])
+        self.it.rename(second, "  The door, across  ")
+        self.it.rename(third, "   ")  # no name is no change
+        self.it.rename(first, "x" * 200)
+        self.assertEqual([taken.name for taken in self.it.done], ["x" * 60, "The door, across", "Line 3"])
+        self.distance(.4)
+        self.assertEqual(self.it.done[-1].name, "Line 1")  # the first that no other has
+        self.assertEqual(free_name("angle", ["Angle 1", "Angle 3"]), "Angle 2")
+        self.assertEqual([size.name for size in self.it.sizes(A.parent)], [taken.name for taken in self.it.done])
+
+    def test_measurements_from_before_there_were_names(self):
+        end = {"seen": {"photos/a.jpg": [10.04, 20., 3.]}, "on": None, "sure": True, "apart": False, "guessed": False}
+        kept = [{"kind": "distance", "text": "120 mm", "hidden": False, "ends": [end, end]}, {"kind": "height", "name": "Line 1", "text": "?", "hidden": False, "ends": [end, end]},
+                {"kind": "distance", "name": 7, "text": "80 mm", "hidden": True, "ends": [end, end]}, {"kind": ["x"], "text": "1"}, {"kind": "distance", "text": "5 mm", "hidden": False, "ends": 3}]
+        self.assertEqual([one["name"] for one in named(kept)], ["Line 2", "Line 1", "Line 3", "", "Line 4"])
+        self.assertEqual(kept[0].get("name"), None)  # they are not changed
+        sizes = sizes_of(kept)  # as the tool tells them: not the hidden one, not one without a number, not what cannot be read
+        self.assertEqual([(size.number, size.name, size.text, size.places) for size in sizes], [(1, "Line 2", "120 mm", ({"photos/a.jpg": (10.0, 20.0)},) * 2)])
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "photos").mkdir()
+            (folder / "photos/a.jpg").touch()
+            read = self.it.read(kept, folder)
+            self.assertEqual([taken and taken.name for taken in read], ["Line 2", "Line 1", "Line 3", None, None])
+            self.assertEqual(self.it.done, read[:3])
+
     def test_hidden_ones(self):
         self.distance(.1)
         self.distance(.2)
@@ -311,7 +341,7 @@ class Clicks(unittest.TestCase):
             for photo in photos:
                 photo.touch()
             ends = [End(photos[0], {photos[1]: (5., 6., 2.), photos[0]: (1., 2., 3.)}, guessed=True), End(photos[1], {photos[1]: (7., 8., 3.)}, ("K1", "+Z"))]
-            taken = Taken("distance", ends, self.room, 120., 2., known=True, hidden=True)
+            taken = Taken("distance", ends, self.room, 120., 2., known=True, hidden=True, name="Wall")
             self.it.done = [taken]
             kept = json.loads(json.dumps(self.it.write(folder)))
             self.it.read(kept, folder)
@@ -369,7 +399,7 @@ class Clicks(unittest.TestCase):
             photo = folder / "a.jpg"
             photo.touch()
             ends = [End(photo, {photo: (1., 2., 3.)}, None, Held("box.3mf", (10., 20.5, 30.)), 812.34, searched=True, sure=True), End(photo, {photo: (7., 8., 3.)}, ("K1", "+Z"), sure=True)]
-            self.it.done = [Taken("distance", ends, self.room, 42., 1., known=True)]
+            self.it.done = [Taken("distance", ends, self.room, 42., 1., known=True, name="Box to cube")]
             kept = json.loads(json.dumps(self.it.write(folder)))
             self.it.read(kept, folder)
             again = self.it.done[0].ends

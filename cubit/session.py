@@ -119,6 +119,9 @@ class Session(GObject.Object):
             message["pins"] = [pin._asdict() for pin in pins]
         if sizes:
             message["sizes"] = [size._asdict() for size in sizes]
+        gone = self.project.take_gone()
+        if gone:
+            message["gone"] = gone
         self._start(message, list(self.messages))
 
     def again(self) -> None:
@@ -146,7 +149,11 @@ class Session(GObject.Object):
         self._turn, self._told = message, before
         self.emit("message", self.answer)
         self.emit("state")
-        self._run(agent.prompt(message["text"], message["photos"], history, pins_of(message), sizes_of(message)))
+        self._run(self._prompt(history))
+
+    def _prompt(self, history: List[Dict]) -> str:
+        turn = self._turn
+        return agent.prompt(turn["text"], turn["photos"], history, pins_of(turn), sizes_of(turn), turn.get("gone") or ())
 
     def stop(self) -> None:
         if not self.running or self._stopping:
@@ -197,7 +204,7 @@ class Session(GObject.Object):
         if error and not self._stopping:
             if self.project.session and AGENTS[self._agent].lost_session(error + stderr) and not self._retried:
                 self._retried, self.project.session = True, ""
-                self._run(agent.prompt(self._turn["text"], self._turn["photos"], self._told, pins_of(self._turn), sizes_of(self._turn)))
+                self._run(self._prompt(self._told))
                 return
             log.warning("agent: %s\n%s", error, stderr)
             self.answer["error"] = error

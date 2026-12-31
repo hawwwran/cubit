@@ -48,7 +48,7 @@ class UserMessage(Gtk.Box):
     def __init__(self, message: Dict, folder: Path, on_look: Callable[[Path], None]):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=56)
         pins = pins_of(message)
-        photos = list(dict.fromkeys([*(message.get("photos") or []), *(pin.photo for pin in pins)]))
+        photos = [name for name in dict.fromkeys([*(message.get("photos") or []), *(pin.photo for pin in pins)]) if (folder / name).is_file()]  # not those deleted since
         self._photos = None
         if photos:
             grid = self._photos = Gtk.Box(layout_manager=PhotoGrid(), halign=Gtk.Align.END)

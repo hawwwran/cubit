@@ -23,7 +23,9 @@ TWICE = .4  # seconds between the two clicks of a double one, at most
 AWAY = .008  # of the width of a photo: a place this far from its line is another place
 ROUGH, USELESS = .03, .25  # of a size, how exact it is
 NEEDED = {"distance": 2, "height": 2, "angle": 3, "area": 3}  # places
+NAMES = {"distance": _("Line"), "height": _("Height"), "angle": _("Angle"), "area": _("Area")}  # of a new one, with its number
 OPEN = ("area",)  # these take as many places as the user clicks, the needed ones at least
+LONGEST = 60  # letters of a name
 CLOSES = 8.  # times as far as one points exactly: a click this near the first corner closes an outline
 
 
@@ -85,6 +87,7 @@ class Taken:
     known: bool = False
     said: str = ""  # the last time, for as long as it is not known again
     hidden: bool = False
+    name: str = ""
 
     @classmethod
     def read(cls, data: Dict, folder: Path) -> Optional[Taken]:
@@ -93,12 +96,12 @@ class Taken:
             ends = [End.read(end, folder) for end in data["ends"]]
             if not enough(data["kind"], len(ends)) or not all(photo.is_file() for end in ends for photo in end.seen):
                 return None
-            return cls(data["kind"], ends, None, said=str(data["text"]), hidden=bool(data["hidden"]))
+            return cls(data["kind"], ends, None, said=str(data["text"]), hidden=bool(data["hidden"]), name=_name(data))
         except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
             return None
 
     def write(self, folder: Path) -> Dict:
-        return {"kind": self.kind, "text": self.said if self.text == "?" else self.text, "hidden": self.hidden, "ends": [end.write(folder) for end in self.ends]}
+        return {"kind": self.kind, "name": self.name, "text": self.said if self.text == "?" else self.text, "hidden": self.hidden, "ends": [end.write(folder) for end in self.ends]}
 
     @property
     def text(self) -> str:
@@ -464,7 +467,7 @@ class Measuring:
         self._finish()
 
     def _finish(self) -> None:
-        taken = Taken(self.kind, self.ends, self.of(self.ends[0].first))
+        taken = Taken(self.kind, self.ends, self.of(self.ends[0].first), name=free_name(self.kind, [one.name for one in self.done]))
         self.done.append(taken)
         self.ends, self.guide, self.trying = [], {}, None
         self._next_doubt(taken.ends[-1])
@@ -566,6 +569,10 @@ class Measuring:
             self.chosen = None
         self.on_change()
 
+    def rename(self, taken: Taken, name: str) -> None:
+        taken.name = name.strip()[:LONGEST] or taken.name
+        self.on_change()
+
     def remove(self, taken: Taken) -> None:
         self.done = [one for one in self.done if one is not taken]
         if self.chosen is taken:
@@ -598,14 +605,17 @@ class Measuring:
         self.done, self.chosen = [], None
 
     # --- from one time to the next
-    def read(self, kept: List[Dict], folder: Path) -> None:
-        self.done = [taken for data in kept if (taken := Taken.read(data, folder))]
+    def read(self, kept: List[Dict], folder: Path) -> List[Optional[Taken]]:
+        """What became of each of them; None for one that cannot be read any more."""
+        read = [Taken.read(data, folder) for data in named(kept)]
+        self.done = [taken for taken in read if taken]
+        return read
 
     def write(self, folder: Path) -> List[Dict]:
         return [taken.write(folder) for taken in self.done]
 
     def sizes(self, folder: Path) -> List[Size]:
-        return [Size(n, taken.kind, taken.text, tuple({str(photo.relative_to(folder)): (round(seen[0], 1), round(seen[1], 1)) for photo, seen in end.seen.items()} for end in taken.ends))
+        return [Size(n, taken.kind, taken.text, tuple({str(photo.relative_to(folder)): (round(seen[0], 1), round(seen[1], 1)) for photo, seen in end.seen.items()} for end in taken.ends), taken.name)
                 for n, taken in enumerate(self.done, 1) if taken.told]
 
     # --- undo
@@ -688,6 +698,42 @@ class Measuring:
         if taken.kind == "angle" and len(lines) == 2:
             lines.append(_arc(*places))
         return Mark((*lines, *(Point(p) for p in places if p)), (), taken.text if at else "", at, strong, quiet, taken)
+
+
+def _name(data: Dict) -> str:
+    name = data.get("name")
+    return name.strip()[:LONGEST] if isinstance(name, str) else ""
+
+
+def free_name(kind: str, taken: Sequence[str]) -> str:
+    """Line 1, or the first number after it that no other has."""
+    count = 1
+    while f"{NAMES[kind]} {count}" in taken:
+        count += 1
+    return f"{NAMES[kind]} {count}"
+
+
+def named(kept: Sequence[Dict]) -> List[Dict]:
+    """Measurements as they were written, each with a name: those from before there were names get one."""
+    names, out = [_name(one) for one in kept], []
+    for place, one in enumerate(kept):
+        if not names[place] and isinstance(one.get("kind"), str) and one["kind"] in NAMES:
+            names[place] = free_name(one["kind"], names)
+        out.append({**one, "name": names[place]})
+    return out
+
+
+def sizes_of(kept: Sequence[Dict]) -> List[Size]:
+    """What `Measuring.sizes` tells, from measurements as they were written."""
+    out = []
+    for count, one in enumerate(named(kept), 1):
+        try:
+            places = tuple({str(photo): (round(float(x), 1), round(float(y), 1)) for photo, (x, y, _reading) in end["seen"].items()} for end in one["ends"])
+            if not one["hidden"] and one["text"] not in ("", "?"):
+                out.append(Size(count, str(one["kind"]), str(one["text"]), places, one["name"]))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return out
 
 
 def known_by(end: End) -> Tuple[Dict[Path, Seen], Optional[Side], float]:

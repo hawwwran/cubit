@@ -4,13 +4,13 @@ says comes from quality.py."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import List, Optional, Sequence
 
 from gi.repository import Gtk
 
 from . import detect
 from .i18n import _
-from .quality import BAD, FAIR, GOOD, advice
+from .quality import BAD, FAIR, GOOD, Advice, advice
 
 _ICONS = {GOOD: "emblem-ok-symbolic", FAIR: "dialog-warning-symbolic", BAD: "dialog-error-symbolic"}
 
@@ -28,30 +28,25 @@ class SetNote(Gtk.Box):
         for widget in (self.icon, self.spinner, words):
             self.append(widget)
         self._photos: List[Path] = []
-        self._found: Dict[Path, object] = {}
-        self._turn, self._filling = 0, False
+        self._said: Optional[Advice] = None
+        self._turn, self._waiting = 0, False
 
     def show(self, photos: Sequence[Path]) -> None:
         """Of these photos, in this order. With none the note is gone."""
-        if list(photos) == self._photos and len(self._found) == len(self._photos):
+        if list(photos) == self._photos:
             return
-        self._photos, self._found = list(photos), {}
+        self._photos, self._waiting = list(photos), True
         self._turn += 1
-        self._filling = True
-        for photo in self._photos:
-            detect.examine(photo, lambda found, photo=photo, turn=self._turn: self._tell(turn, photo, found))
-        self._filling = False
+        detect.examine_all(self._photos, lambda found, turn=self._turn: self._tell(turn, found))
         self._render()
 
-    def _tell(self, turn: int, photo: Path, found) -> None:
+    def _tell(self, turn: int, found: List) -> None:
         if turn == self._turn:
-            self._found[photo] = found
-            if not self._filling:
-                self._render()
+            self._said, self._waiting = advice(found), False
+            self._render()
 
     def _render(self) -> None:
-        waiting = len(self._found) < len(self._photos)
-        said = None if waiting else advice([self._found[photo] for photo in self._photos])
+        waiting, said = self._waiting, None if self._waiting else self._said
         self.set_visible(bool(self._photos) and (waiting or bool(said)))
         self.spinner.set_visible(waiting)
         self.spinner.set_spinning(waiting)

@@ -93,10 +93,67 @@ class Projects(Scratch):
         (p.path / "models/ship _1_.STL.3mf").write_text("to show")
         (p.path / "work/ship _1_.STL.3mf.placed.json").write_text("{}")
         p.keep_stands("ship _1_.STL.3mf", {"": {}})
-        p.remove_model(p.path / "models/ship _1_.STL.3mf")
-        p.remove_model(p.path / "results/table.3mf")  # not the user's
-        self.assertEqual((p.models(), list((p.path / "work").iterdir()), p.stands("ship _1_.STL.3mf")), (["models/table-2.3mf", "results/table.3mf"], [], {}))
+        p.keep_shown(["models/ship _1_.STL.3mf", "results/table.3mf"])
+        ship = next(one for one in p.model_sets() if one.name == "ship _1_")
+        self.assertEqual(ship, projects.ModelSet("ship _1_", "models/ship _1_.STL.3mf", ("models/ship _1_.STL.3mf", "models/ship _1_.STL"), True))
+        p.remove_model(ship)
+        self.assertEqual((p.models(), list((p.path / "work").iterdir()), p.stands("ship _1_.STL.3mf"), p.shown()), (["models/table-2.3mf", "results/table.3mf"], [], {}, ["results/table.3mf"]))
         self.assertFalse((p.path / "models/ship _1_.STL").exists())
+
+    def test_a_model_in_all_its_formats(self):
+        p = projects.Store(self.dir / "p").create("x")
+        for name in ("shelf.3mf", "shelf.stl", "shelf.STEP", "shelf.png", "bracket.step", "Other.3mf", "part/shelf.3mf"):
+            (p.path / "results" / name).parent.mkdir(exist_ok=True)
+            (p.path / "results" / name).write_text(name)
+        (self.dir / "shelf.3mf").write_text("mine")
+        p.add_model(self.dir / "shelf.3mf")
+        sets = p.model_sets()
+        self.assertEqual(sorted(one.shown for one in sets if one.shown), sorted(p.models()))
+        self.assertEqual([one.shown for one in sets if one.shown], p.models())  # those that can be shown first, as `models` has them
+        by_files = {one.files: one for one in sets}
+        shelf = by_files[("results/shelf.3mf", "results/shelf.STEP", "results/shelf.stl")]
+        self.assertEqual((shelf.name, shelf.own), ("shelf", False))
+        self.assertEqual((sets[-1].name, sets[-1].shown, sets[-1].files), ("bracket", "", ("results/bracket.step",)))
+        self.assertEqual(len(sets), 5)  # the one in a folder and the user's are their own
+        p.remove_model(shelf)  # also an agent's, with all its formats; its picture stays
+        self.assertEqual(sorted(name for name in p.results() if "shelf" in name), ["results/part/shelf.3mf", "results/shelf.png"])
+        p.remove_model(sets[-1])
+        self.assertEqual(len(p.model_sets()), 3)
+
+    def test_a_photo_is_deleted(self):
+        p = projects.Store(self.dir / "p").create("x")
+        for name in "abc":
+            (p.path / f"photos/{name}.jpg").write_text(name)
+        end = lambda *photos: {"seen": {f"photos/{photo}.jpg": [1., 2., 3.] for photo in photos}}  # noqa: E731
+        p.keep_measurements([{"kind": "distance", "ends": [end("a", "b"), end("a")]}, {"kind": "distance", "ends": [end("b"), end("b", "c")]}, {"kind": "height", "ends": [end("c"), end("c")]}])
+        self.assertEqual(projects.measured_in(p.measurements()[0]), ["photos/a.jpg", "photos/b.jpg", "photos/a.jpg"])
+        self.assertEqual([projects.measured_in(broken) for broken in ({}, {"ends": 1}, {"ends": [1, {"seen": 2}]})], [[], [], []])
+        p.keep_stands("box.3mf", {"": {"at": 1}, "photos/a.jpg": {"at": 2}, "photos/c.jpg": {"at": 3}})
+        p.append({"role": "user", "text": "Measure it", "photos": ["photos/a.jpg", "photos/b.jpg"]})
+        p.remove_photo("photos/c.jpg")  # the agent never had it
+        self.assertEqual((p.photos(), p.gone(), [one["kind"] for one in p.measurements()]), (["photos/a.jpg", "photos/b.jpg"], [], ["distance"]))
+        p.remove_photo("photos/a.jpg")
+        self.assertEqual((p.photos(), p.gone(), p.measurements(), p.stands("box.3mf")), (["photos/b.jpg"], ["photos/a.jpg"], [], {"": {"at": 1}}))
+        again = projects.Store(self.dir / "p").list()[0]
+        self.assertEqual((again.take_gone(), again.take_gone(), projects.Store(self.dir / "p").list()[0].gone()), (["photos/a.jpg"], [], []))
+        told = agent.prompt("And now?", [], (), gone=["photos/a.jpg"])
+        self.assertIn("deleted these photos from the project", told)
+        self.assertIn("- photos/a.jpg", told)
+        self.assertIn("[deleted photo photos/a.jpg]", agent.prompt("next", [], [{"role": "user", "text": "And now?", "gone": ["photos/a.jpg"]}]))
+        self.assertNotIn("deleted", agent.prompt("And now?", []))
+
+    def test_what_the_photos_are_good_for_is_kept_for_these_photos(self):
+        p = projects.Store(self.dir / "p").create("x")
+        (p.path / "photos/a.jpg").write_text("a")
+        p.append({"role": "user", "text": "", "photos": ["photos/a.jpg"]})
+        self.assertEqual(p.photos_level(), "")
+        p.keep_photos_level("bad")
+        self.assertEqual(projects.Store(self.dir / "p").list()[0].photos_level(), "bad")
+        (p.path / "photos/b.jpg").write_text("b")
+        p.append({"role": "user", "text": "", "photos": ["photos/b.jpg"]})
+        self.assertEqual(p.photos_level(), "")
+        p.extra["set"] = {"photos": p.photos(), "level": "great"}
+        self.assertEqual(p.photos_level(), "")
 
     def test_marked_places(self):
         pins = [projects.Pin("photos/a.jpg", .25, .5), projects.Pin("photos/b.jpg", 1, 0, "results/x.3mf")]
@@ -118,6 +175,9 @@ class Projects(Scratch):
         line = "1. distance 620 ± 3 mm; its places: photos/a.jpg (10, 20), photos/b.jpg (30, 40) / photos/a.jpg (50, 60)"
         self.assertIn(line, agent.prompt("Fit it there", [], (), (), sizes))
         self.assertIn(line, agent.prompt("And now?", [], [message]))
+        named = projects.Size(2, "height", "90 mm", ({"photos/a.jpg": (1., 2.)},), "Door")
+        self.assertEqual(projects.sizes_of({"sizes": [json.loads(json.dumps(named._asdict()))]}), [named])
+        self.assertIn('2. height 90 mm, named "Door"; its places: photos/a.jpg (1, 2)', agent.prompt("x", [], (), (), [named]))
 
     def test_the_grade_of_a_photo(self):
         from cubit.quality import Quality

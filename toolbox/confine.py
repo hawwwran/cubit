@@ -9,6 +9,7 @@ Reading stays free. Before Landlock 6 (Linux 6.12) other programs of the user ca
 import ctypes
 import os
 import platform
+import signal
 import struct
 import sys
 
@@ -94,6 +95,8 @@ def main() -> None:
     os.closerange(3, os.sysconf("SC_OPEN_MAX"))
     guard_files(folder)
     guard_calls()
+    for ignored in (signal.SIGPIPE, signal.SIGXFSZ):  # by Python, and that would hold for the command: `cat file | head` then complains of a broken pipe
+        signal.signal(ignored, signal.SIG_DFL)
     os.execvp(command[0], command)
 
 

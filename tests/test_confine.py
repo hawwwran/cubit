@@ -39,6 +39,12 @@ class Confined(Scratch):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "a\n", ""))
         self.assertEqual(self.python("import shutil; shutil.copy2('c', 'e')").stderr, "")
 
+    def test_a_pipe_closed_early_ends_the_writer_quietly(self):
+        """As in any shell. Python ignores SIGPIPE, and confine.py must not pass that on to the command."""
+        done = self.sh("yes | head -n 1")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "y\n", ""))
+        self.assertEqual(int(self.sh("grep SigIgn /proc/self/status").stdout.split()[1], 16), 0)
+
     def test_nothing_changes_elsewhere(self):
         other = self.dir / "other"
         other.mkdir()

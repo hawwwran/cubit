@@ -115,10 +115,35 @@ class Projects(Scratch):
         self.assertEqual((shelf.name, shelf.own), ("shelf", False))
         self.assertEqual((sets[-1].name, sets[-1].shown, sets[-1].files), ("bracket", "", ("results/bracket.step",)))
         self.assertEqual(len(sets), 5)  # the one in a folder and the user's are their own
+        # what is looked at in 3D: the 3MF, else what one can be made of, the exact kind first
+        self.assertEqual((shelf.viewed, sets[-1].viewed), ("results/shelf.3mf", "results/bracket.step"))
+        self.assertEqual([projects.ModelSet("x", "", files, False).viewed for files in (("r/x.obj", "r/x.STP"), ("r/x.glb", "r/x.sc"), ("r/x.dxf",))], ["r/x.STP", "r/x.sc", ""])
+        made, before = p.preview_folder("results/bracket.step"), p.models()
+        made.mkdir(parents=True)
+        (made / "1-2.3mf").write_text("to look at")
+        self.assertEqual((made.parent.parent, p.models(), p.preview_folder("results/bracket.step")), (p.path, before, made))
+        self.assertNotEqual(p.preview_folder("results/shelf.stl"), made)
         p.remove_model(shelf)  # also an agent's, with all its formats; its picture stays
         self.assertEqual(sorted(name for name in p.results() if "shelf" in name), ["results/part/shelf.3mf", "results/shelf.png"])
         p.remove_model(sets[-1])
-        self.assertEqual(len(p.model_sets()), 3)
+        self.assertEqual((len(p.model_sets()), made.exists()), (3, False))
+
+    def test_a_model_of_another_kind_to_look_at(self):
+        from cubit import importing
+        p = projects.Store(self.dir / "p").create("x")
+        step = p.path / "results/bracket.step"
+        step.write_text("ISO-10303-21;")
+        said = []
+        importing.preview(p, p.path / "results/none.step", lambda *told: said.append(told))
+        importing.preview(p, self.dir / "elsewhere.step", lambda *told: said.append(told))
+        self.assertEqual([shown for shown, _trouble in said], [None, None])
+        about = step.stat()
+        kept = p.preview_folder("results/bracket.step") / f"{about.st_mtime_ns}-{about.st_size}.3mf"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("made before")
+        importing.preview(p, step, lambda *told: said.append(told))  # as long as the model is the same, it is not made again
+        self.assertEqual(said[-1], (kept, ""))
+        self.assertNotIn(".previews", {path.relative_to(p.path).parts[0] for path, _parts in archive._files(p.path)})  # nor does it leave with the project
 
     def test_a_photo_is_deleted(self):
         p = projects.Store(self.dir / "p").create("x")

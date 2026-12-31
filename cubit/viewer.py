@@ -246,7 +246,8 @@ class ModelView(SceneView):
 
 
 class ModelPage(Adw.NavigationPage):
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, wait: bool = False):
+        """With `wait` it shows that the model is being prepared, until `load` gives it the 3MF made of it, or `fail` says why there is none."""
         super().__init__(title=path.name)
         self.path = path
         self.view: Optional[ModelView] = None
@@ -260,13 +261,25 @@ class ModelPage(Adw.NavigationPage):
             button = Gtk.Button(icon_name=icon, tooltip_text=tip)
             button.connect("clicked", lambda b, a=action: a(b, path))
             header.pack_end(button)
-        self.content = Adw.ToolbarView(content=Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER,
-                                                           valign=Gtk.Align.CENTER))
+        busy = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        busy.append(Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER))
+        busy.append(Gtk.Label(label=_("Preparing the model"), css_classes=["dim-label"], visible=wait))
+        self.content = Adw.ToolbarView(content=busy)
         self.content.add_top_bar(header)
         self.set_child(self.content)
         self._closed = False
         self.connect("hidden", self._hidden)
-        in_background(lambda: mesh.load(path), self._loaded)
+        if not wait:
+            self.load(path)
+
+    def load(self, shown: Path) -> None:
+        """`shown` is the 3MF to draw: the model itself, or what was made of it."""
+        if not self._closed:
+            in_background(lambda: mesh.load(shown), self._loaded)
+
+    def fail(self, why: str) -> None:
+        if not self._closed:
+            self._failed(why)
 
     def _hidden(self, *_args) -> None:
         """Lets go of the model, tens of megabytes. The view itself may outlive the page: Python does

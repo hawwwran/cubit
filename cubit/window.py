@@ -17,13 +17,13 @@ from .composer import Composer
 from .exporting import export
 from .gallery import GalleryPage, Tool
 from .i18n import _
-from .importing import add_model
+from .importing import add_model, preview
 from .listing import confirm
 from .onphoto import PhotoMeasure
 from .overlay import ModelTool
 from .pins import PinTool
 from .preferences import Preferences
-from .projects import ADDED_TYPES, Pin, Project, Size, Store, measured_in, split_question
+from .projects import ADDED_TYPES, CONVERTED, IMAGE_TYPES, Pin, Project, Size, Store, measured_in, split_question
 from .quality import BAD, FAIR, GOOD, advice
 from .room import Rooms
 from .session import Session
@@ -598,11 +598,24 @@ class Window(Adw.ApplicationWindow):
         self._show(self._gallery(photos, first, measurement=place))
 
     def view_model(self, model: Path) -> None:
-        """A model in 3D."""
+        """A model in 3D: one of another kind than 3MF as soon as a 3MF is made of it. What is no 3D model shows its picture."""
         page = self.views.get_visible_page()
-        if not isinstance(page, ModelPage) or page.path != model:
-            self._leave()
-            self._show(ModelPage(model))
+        if isinstance(page, ModelPage) and page.path == model:
+            self._aside()
+            return
+        kind = model.suffix.lower()
+        if kind != ".3mf" and kind not in CONVERTED:
+            drawn = next((model.with_suffix(ext) for ext in sorted(IMAGE_TYPES) if model.with_suffix(ext).is_file()), None)
+            if drawn:
+                self.look_at(drawn)
+            else:
+                self.toast(_("Cubit cannot show this kind of file. Its menu saves a copy or opens it in another application."))
+            return
+        page = ModelPage(model, wait=kind != ".3mf")
+        self._leave()
+        self._show(page)
+        if kind != ".3mf":
+            preview(self.current.project, model, lambda shown, trouble: page.load(shown) if shown else page.fail(trouble))
 
     def delete_photo(self, photo: Path) -> None:
         project = self.current.project

@@ -118,9 +118,10 @@ flowboxchild { padding: 0; }
 .tile > button picture { border-radius: 9px; }
 .tile.shown { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px #2fb3a8; }
 .tile .badge { margin: 3px; font-size: .68em; padding: 0 6px; }
-.tile-more { min-width: 22px; min-height: 22px; padding: 0; margin: 3px; color: #fff; background-color: rgba(20, 30, 32, .62); opacity: 0; }
-.tile:hover .tile-more, .tile-more:focus-within, .tile-more:checked { opacity: 1; }
-.tile-more > button { min-width: 22px; min-height: 22px; padding: 0; border-radius: 99px; background: none; color: inherit; box-shadow: none; }
+.tile-more { margin: 3px; }
+.tile-more > button { min-width: 22px; min-height: 22px; padding: 0; border-radius: 99px; color: #fff; background-color: rgba(20, 30, 32, .62); box-shadow: none; opacity: 0; }
+/* Not while it merely has the focus: it keeps that after its menu is closed. */
+.tile:hover .tile-more > button, .tile-more > button:checked, .tile-more > button:focus-visible { opacity: 1; }
 .model-picture { border-radius: 7px; background-color: alpha(currentColor, .07); }
 .listing .measured { padding: 2px 0; }
 .listing .measured .words { padding: 3px 6px; border-radius: 9px; }

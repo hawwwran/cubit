@@ -27,8 +27,8 @@ class Listed(NamedTuple):
 
     @property
     def path(self) -> Path:
-        """The file that stands for it: the one that can be shown, when there is one."""
-        return self.folder / (self.model.shown or self.model.files[0])
+        """The file that stands for it: the one to look at, when there is one."""
+        return self.folder / (self.model.viewed or self.model.files[0])
 
 
 class Driver(Protocol):
@@ -73,18 +73,13 @@ class ModelList(Section):
     def _row(self, model: Listed) -> _Row:
         row = _Row(model, lambda: self._offer(row.model))
         row.eye.connect("clicked", lambda *_a: self.driver.eye(model.path))
-        row.pick.connect("clicked", lambda *_a: self._open(row.model))
+        row.pick.connect("clicked", lambda *_a: self.on_view(model.path))
         over = Gtk.EventControllerMotion()
         over.connect("enter", lambda *_a: self.driver.point(model.path))
         over.connect("leave", lambda *_a: self.driver.point(None))
         row.add_controller(over)
         return row
 
-    def _open(self, model: Listed) -> None:
-        if model.model.shown:
-            self.on_view(model.path)
-        else:
-            open_file(self, model.path)
 
     def _offer(self, model: Listed) -> List[Entry]:
         files = [model.folder / name for name in model.model.files]
@@ -94,8 +89,9 @@ class ModelList(Section):
             if len(files) == 1:
                 return lambda: do(self, files[0])
             return [(f"{path.suffix[1:].upper()} · {kind_of(path)}", lambda path=path: do(self, path)) for path in files]
-        seen: List[Entry] = [(_("View in 3D"), lambda: self.on_view(model.path)), (_("Show over the photos"), lambda: self.driver.over(model.path))]
-        return [*(seen if model.model.shown else ()), (_("Save a copy"), each(save_copy)), (_("Open in another application"), each(open_file)), None,
+        seen: List[Entry] = [*([(_("View in 3D"), lambda: self.on_view(model.path))] if model.model.viewed else ()),
+                             *([(_("Show over the photos"), lambda: self.driver.over(model.path))] if model.model.shown else ())]
+        return [*seen, (_("Save a copy"), each(save_copy)), (_("Open in another application"), each(open_file)), None,
                 (_("Delete"), lambda: self._ask_delete(model))]
 
     def _ask_delete(self, model: Listed) -> None:
@@ -163,6 +159,6 @@ class _Row(Gtk.Box):
         self.busy.set_spinning(model.coming)
         self.eye.set_tooltip_text(_("Hide the model (Space)") if model.visible else _("Show the model over the photos"))
         self.about.set_label(model.about)
-        self.pick.set_tooltip_text(f"{model.model.name}\n{formats(model.model)}\n" + (_("Click to view it in 3D") if model.model.shown else _("Click to open it in another application")))
+        self.pick.set_tooltip_text(f"{model.model.name}\n{formats(model.model)}" + ("\n" + _("Click to view it in 3D") if model.model.viewed else ""))
         for name, on in (("chosen", chosen), ("away", model.away)):
             (self.add_css_class if on else self.remove_css_class)(name)

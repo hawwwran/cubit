@@ -1,8 +1,9 @@
-"""Takes the user's own models into a project. No GTK."""
+"""Takes the user's own models into a project, and makes a model of another kind into a 3MF that can be shown. No GTK."""
 
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -46,15 +47,42 @@ def add_model(project: Project, source: Path, done: Done) -> None:
     threading.Thread(target=copy, daemon=True).start()
 
 
+def preview(project: Project, source: Path, done: Done) -> None:
+    """done(a 3MF of a model of another kind, to look at, "") or done(None, what is wrong), on the main thread.
+    It is kept with the project, out of its results, and made again once the model is another."""
+    try:
+        about = source.stat()
+        folder = project.preview_folder(str(source.relative_to(project.path)))
+    except (OSError, ValueError):
+        done(None, _("This model cannot be read"))
+        return
+    shown = folder / f"{about.st_mtime_ns}-{about.st_size}.3mf"
+    if shown.is_file():
+        done(shown, "")
+    elif not venv_python().exists():
+        done(None, _("Finish the setup of Cubit first; it is needed for this kind of model"))
+    else:
+        shutil.rmtree(folder, ignore_errors=True)  # of the model as it was before
+        folder.mkdir(parents=True, exist_ok=True)
+        _to_3mf(project, source, shown, done)
+
+
 def _convert(project: Project, kept: Path, done: Done) -> None:
-    shown, said = kept.with_name(kept.name + ".3mf"), []  # type: Path, List[str]
+    def made(shown: Optional[Path], trouble: str) -> None:
+        if not shown:
+            kept.unlink(missing_ok=True)
+        done(shown, trouble)
+    _to_3mf(project, kept, kept.with_name(kept.name + ".3mf"), made)
+
+
+def _to_3mf(project: Project, source: Path, shown: Path, done: Done) -> None:
+    said: List[str] = []
 
     def ended(ok: bool, stderr: str) -> None:
         if ok and shown.is_file():
             done(shown, "")
             return
         log.warning("model: %s", stderr)
-        kept.unlink(missing_ok=True)
         done(None, _("This model has too many details to be shown") if "::large" in said else _("This model cannot be read"))
-    argv = ["sh", str(toolbox_dir() / "with-solidcraft.sh"), str(venv_python()), str(toolbox_dir() / "to-3mf.py"), str(kept), str(shown)]
+    argv = ["sh", str(toolbox_dir() / "with-solidcraft.sh"), str(venv_python()), str(toolbox_dir() / "to-3mf.py"), str(source), str(shown)]
     run_lines(host_cmd(argv, cwd=str(project.path)), said.append, ended)

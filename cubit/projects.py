@@ -16,6 +16,7 @@ An assistant message: {"role": "assistant", "blocks": [{"t": "text"|"tool", "tex
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,7 @@ _LIST_ITEM = re.compile(r"\s*([-*•]|\d+[.)])\s")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 ADDED_TYPES = {".step", ".stp", ".stl", ".3mf", ".obj"}  # models the user can add
 MODEL_TYPES = {".stl", ".3mf", ".step", ".stp", ".obj", ".sc", ".glb", ".dxf"}
+CONVERTED = (".step", ".stp", ".sc", ".stl", ".obj", ".glb")  # models that a 3MF can be made of to look at, the exact ones first
 
 
 def slug(name: str) -> str:
@@ -90,6 +92,11 @@ class ModelSet(NamedTuple):
     shown: str  # the 3MF among them, which the app can show; "" when there is none
     files: Tuple[str, ...]
     own: bool  # the user's, not a result of the agent
+
+    @property
+    def viewed(self) -> str:
+        """The file to look at in 3D: the 3MF, or else one a 3MF can be made of; "" when there is none."""
+        return self.shown or next((name for kind in CONVERTED for name in self.files if name.lower().endswith(kind)), "")
 
 
 @dataclass
@@ -150,6 +157,7 @@ class Project:
         """In all its formats, with all that is known about its place."""
         for name in model.files:
             self.remove(name)
+            shutil.rmtree(self.preview_folder(name), ignore_errors=True)
         if not model.shown:
             return
         shown = Path(model.shown).name
@@ -298,6 +306,10 @@ class Project:
         if self.extra.get("set") != kept:
             self.extra["set"] = kept
             self.save()
+
+    def preview_folder(self, relative: str) -> Path:
+        """Where the 3MF made of a model of another kind, to look at, is kept. Hidden: it is not a result, and is made again when needed."""
+        return self.path / ".previews" / hashlib.sha256(relative.encode()).hexdigest()[:16]
 
     def remove(self, relative: str) -> None:
         target = (self.path / relative).resolve()

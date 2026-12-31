@@ -13,7 +13,7 @@ computer does the work, asks when something is unclear, and sends back pictures 
   is green, orange or red for what they are good for together, and the card of a project whose photos cannot be measured in is pink.
 - **What the project holds** on the right, beside the chat, the photos and the 3D view alike: its photos, its
   models and what was measured. A click on a photo opens it, on a model its 3D view, on a measurement the photos
-  with that measurement highlighted. Each one has a menu with what can be done with it, each part its own
+  with that measurement highlighted. A model that has no 3MF (STEP, STL, OBJ, GLB, SolidCraft) is shown in 3D all the same. Each one has a menu with what can be done with it, each part its own
   actions in its heading. A model that was made in several formats is one row, and saving it asks which format.
   A photo can be deleted there; the agent is told with the next message.
 - **Photos are checked as you add them:** each one shows which cube is in it, or that none is, and a grade
@@ -142,7 +142,7 @@ someone who sets out to break it.
 | `moving.py`, `turning.py`, `handles.py` | the arrows and the rings: where they are and how far they were pulled, and drawing them |
 | `exporting.py` | saving a photo with what the tools show over it |
 | `history.py` | undo and redo for the tools over the photos |
-| `importing.py` | adding the user's own models |
+| `importing.py` | adding the user's own models, and making a 3MF of a model of another kind, to look at |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
 | `onphoto.py`, `beside.py` | measuring on photos: the tool, the second photo beside |
 | `measuring.py`, `room.py` | what is being measured and what has been, and the script `scene.py` that knows where the photos were taken from |

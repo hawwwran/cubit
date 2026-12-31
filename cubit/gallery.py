@@ -193,7 +193,7 @@ WIDE = 760  # pixels at the usual size of the text, a page with room for the nam
 
 def mode(icon: str, label: str, tip: str) -> Gtk.ToggleButton:
     button = Gtk.ToggleButton(child=Adw.ButtonContent(icon_name=icon, label=label), tooltip_text=tip, css_classes=["flat"], focus_on_click=False)
-    button.label = label
+    button.label, button.tip = label, tip
     return button
 
 
@@ -220,6 +220,16 @@ class Tool(Hand):
 
     def refresh(self) -> None:
         """Another photo, or the same one elsewhere on the screen, or the tool was turned on or off."""
+
+    def lacking(self) -> str:
+        """Why it can do nothing with this photo, in words for the user; "" when it can. Its buttons are grey then."""
+        return ""
+
+    @staticmethod
+    def press(button: Gtk.ToggleButton) -> None:
+        """What a key does to a button of the bar: what a click would, so nothing to a grey one."""
+        if button.get_sensitive():
+            button.set_active(not button.get_active())
 
     def key(self, _name: str) -> bool:
         return False
@@ -344,7 +354,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
             self.line.append(export)
         self.listed = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", css_classes=["flat"], focus_on_click=False, tooltip_text=_("Photos, models and measurements"))
         self.line.append(self.listed)  # the window ties it to the list on its right
-        self.idle = Gtk.Label(label=_("Click a model in the photo to change it, or choose what to do."), xalign=0, wrap=True, css_classes=["dim-label"])
+        self.idle = Gtk.Label(label=_("Click a model in the photo or in the list to change it, or choose what to do."), xalign=0, wrap=True, css_classes=["dim-label"])
         self.offer = Gtk.Box(css_classes=["offer"])
         for widget in (self.idle, *(tool.row for tool in self.tools)):
             widget.set_hexpand(True)
@@ -488,6 +498,15 @@ class GalleryPage(Adw.NavigationPage, Hand):
             tool.refresh()
         if self.tools:
             self.show_row()
+            self._show_modes()
+
+    def _show_modes(self) -> None:
+        """A tool that can do nothing with this photo is grey and says why. One that is on stays, to be turned off."""
+        for tool in self.tools:
+            why = "" if tool.active or tool.page is not self else tool.lacking()
+            for button in tool.buttons:
+                button.set_sensitive(not why)
+                button.set_tooltip_text(why or button.tip)
 
     def show_row(self) -> None:
         """Of the tool that is on, or else of one that has something to offer."""
@@ -502,6 +521,10 @@ class GalleryPage(Adw.NavigationPage, Hand):
         if self._closed:
             return []  # the pointer leaves the page after its tools were closed
         return [self._active] if self._active else [tool for tool in self.tools if tool.always]
+
+    def serves(self, tool: Tool) -> bool:
+        """Whether the pointer is for that tool now."""
+        return tool in self._pointed
 
     def hover(self, x: float, y: float) -> None:
         for tool in self._pointed:
@@ -535,6 +558,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
     def touched(self) -> None:
         """Something may have changed. A slider that is pulled, or a number that is clicked up, is one step."""
         self._show_history()
+        self._show_modes()
         if not self._watch:
             self._seen = self._states()
             self._watch = GLib.timeout_add(300, self._settled)

@@ -325,6 +325,7 @@ Loops = List[Tuple[int, int]]  # first point and count
 SHADED, PLAIN, HATCHED, NUMBERED = range(4)
 EDGE, FRAME = (.13, .15, .18, .75), (.06, .48, .45, .9)
 OUTLINE = ((2.6, (1., 1., 1., 1.)), (1.3, (.85, .29, .05, 1.)))  # pixels to each side, and the colour
+GLOW, HALO = (1.5, (.06, .62, .56, .16)), (4.8, (.06, .62, .56, .2))  # for a model that is chosen or pointed at, over its edges and around its outline: faint, since _wide draws each line 12 times
 
 
 class Scene:
@@ -476,8 +477,20 @@ class Scene:
             sheet.draw(FAN, *loop)
         gl.Disable(STENCIL_TEST)
 
-    def draw(self, width: int, height: int) -> None:
-        """The model on a transparent ground (premultiplied alpha)."""
+    def _wide(self, reach: float, color: Tuple[float, ...], width: int, height: int) -> None:
+        """The edges and the contour in lines that wide to each side. OpenGL has no wide lines any more."""
+        gl = self.gl
+        gl.Uniform4f(self._tint, *color)
+        for i in range(12):
+            x, y = math.cos(math.tau * i / 12) * reach, math.sin(math.tau * i / 12) * reach
+            gl.Uniform3f(self._aside, 2 * x / width, 2 * y / height, -.0004)
+            for sheet in filter(None, (self._edges, self._contour)):
+                sheet.draw(LINES)
+        gl.Uniform3f(self._aside, 0, 0, 0)
+
+    def draw(self, width: int, height: int, glow: float = 0) -> None:
+        """The model on a transparent ground (premultiplied alpha). With `glow` the edges in sight are lit, and
+        its contour, which has to be found before: so many pixels of the picture make one of the screen."""
         gl, target = self.gl, self.gl.number(DRAW_BINDING)
         gl.BindFramebuffer(FRAMEBUFFER, self._smooth_canvas(width, height))
         self._start(width, height)
@@ -512,11 +525,16 @@ class Scene:
                     self._cap.draw(LOOP, *loop)
             gl.Uniform4f(self._tint, *FRAME)
             self._cap.draw(LOOP, 0, 4)
+        if glow:
+            self._clip()
+            gl.DepthMask(0)
+            self._wide(GLOW[0] * glow, GLOW[1], width, height)
+            gl.DepthMask(1)
         self._finish()
         self._hand_over(target, width, height)
 
-    def outline(self, width: int, height: int, factor: int = 1) -> None:
-        """Only the edges that are in sight, in lines wide enough for a photo."""
+    def outline(self, width: int, height: int, factor: int = 1, glow: bool = False) -> None:
+        """Only the edges that are in sight, in lines wide enough for a photo; with `glow` in a light halo."""
         gl, target = self.gl, self.gl.number(DRAW_BINDING)
         gl.BindFramebuffer(FRAMEBUFFER, self._smooth_canvas(width, height))
         self._start(width, height)
@@ -527,13 +545,13 @@ class Scene:
         self._faces.draw(TRIANGLES)
         gl.ColorMask(1, 1, 1, 1)
         gl.DepthMask(0)
+        if glow:
+            gl.Enable(BLEND)
+            gl.BlendFunc(ONE, ONE_MINUS_ALPHA)
+            self._wide(HALO[0] * factor, HALO[1], width, height)
+            gl.Disable(BLEND)
         for reach, color in OUTLINE:
-            gl.Uniform4f(self._tint, *color)
-            for i in range(12):  # OpenGL has no wide lines any more
-                x, y = math.cos(math.tau * i / 12) * reach * factor, math.sin(math.tau * i / 12) * reach * factor
-                gl.Uniform3f(self._aside, 2 * x / width, 2 * y / height, -.0004)
-                for sheet in filter(None, (self._edges, self._contour)):
-                    sheet.draw(LINES)
+            self._wide(reach * factor, color, width, height)
         gl.DepthMask(1)
         self._finish()
         self._hand_over(target, width, height)

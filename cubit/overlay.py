@@ -45,6 +45,7 @@ class ModelTool(Tool):
         self.chosen: Optional[Standing] = None  # always one that is shown
         self._begin = path
         self._pointed: Optional[Path] = None  # its row is under the pointer
+        self._over: Optional[Standing] = None  # in the photo it is under the pointer, and a click would choose it: its edges are lit, as those of the chosen one
         self._fresh: Optional[Path] = None  # was added a moment ago, and is to be put into the photo
         self._adding, self._silent = 0, False
         self._hid: Tuple[List[Path], Optional[Path]] = [], None  # by Space: those that were shown, and the chosen one
@@ -180,6 +181,15 @@ class ModelTool(Tool):
         model = self._of(path)
         if model and self.page:
             self.choose(model)
+
+    def pick(self, path: Path) -> None:
+        model = self._of(path)
+        if not model or not self.page:
+            return
+        if model is self.chosen:
+            for button in self.buttons:
+                button.set_active(False)  # with nothing chosen they have nothing to work with
+        self.choose(None if model is self.chosen else model)
 
     def point(self, path: Optional[Path]) -> None:
         if self.page:
@@ -384,12 +394,24 @@ class ModelTool(Tool):
                 self.page.canvas.point()
             else:
                 self.page.canvas.set_cursor(Gdk.Cursor.new_from_name("grab"))
+        self._light(None if hot is not None else self._model_at(x, y))
 
     def leave(self) -> None:
         if self._hot is not None:
             self._hot = None
             self.page.canvas.point()
             self._show_handles()
+        self._light(None)
+
+    def _light(self, model: Optional[Standing]) -> None:
+        if model is not self._over:
+            self._over = model
+            self._show_lit()
+
+    def _show_lit(self) -> None:
+        for model in self.models:
+            if model.layer:
+                model.layer.light(model in (self._over, self.chosen))
 
     def grab(self, x: float, y: float) -> bool:
         if not self.active or not self.standing:
@@ -448,6 +470,8 @@ class ModelTool(Tool):
         if not self.page:
             return
         photo = self.page.photo
+        if not self.page.serves(self):
+            self._light(None)  # another tool has the pointer now, and nothing says that it left this one
         if self.under.get_parent() is None:
             self.page.add_layer(self.under, lowest=True)
             for layer in (self.arrows, self.rings, self.marks):
@@ -508,6 +532,7 @@ class ModelTool(Tool):
                 model.layer.set_opacity(model.opacity)
             if view:
                 seen.append((-(view.near + view.far), len(seen), model))
+        self._show_lit()
         order = [model for _away, _n, model in sorted(seen)]
         if order != self._order:
             self._order = order
@@ -582,6 +607,20 @@ class ModelTool(Tool):
             (button.add_css_class if likely else button.remove_css_class)("suggested-action")
         self.said.set_label(self._advice(known, stand, empty))
 
+    def lacking(self) -> str:
+        photo, shot, model = self.page.photo, self._shot, self.chosen
+        if not self.models:
+            return _("There is no model yet. Add your own, or let the agent make one.")
+        if not model:
+            return _("Choose a model first: click it in the photo or in the list.")
+        if not model.ready:
+            return model.trouble or _("Loading the model")
+        if model.known(photo):
+            return _("The agent measured where this model stands, so it cannot be moved here.")
+        if self.zero.cubeless(photo) and not (shot and shot.camera):
+            return _("There is no cube in this photo, so the model cannot be shown in it.")
+        return "" if self.standing else self._nowhere(shot is not None and not shot.camera)
+
     def _advice(self, known: bool, stand, empty: bool) -> str:
         model = self.chosen
         if not model:
@@ -601,6 +640,11 @@ class ModelTool(Tool):
             if self._shot.on(self.zero.cube(self.page.photo)).doubtful:
                 said.append(_("The cube with 0 is hard to read here, so the height may be off."))
             return " ".join(said)
+        return self._nowhere(empty)
+
+    def _nowhere(self, empty: bool) -> str:
+        """Why the chosen model has no place in this photo. `empty`: the photo is known to show no cube."""
+        model = self.chosen
         return (_("There is no cube in this photo, so the model cannot be shown in it.") if empty else
                 _("It is not known where the model stands in this photo.") if model.found or model.put else
                 _("Put the model into the photo, or have its place found if the real thing is there.") if model.own else
@@ -623,7 +667,7 @@ class ModelTool(Tool):
         rows = []
         for one in self._sets:
             model = self._of(self.project.path / one.shown) if one.shown else None
-            rows.append(Listed(one, self.project.path, about(model), model.visible, model.coming(photo), not model.visible) if model else
+            rows.append(Listed(one, self.project.path, about(model), model.visible, model.coming(photo), not model.visible, True) if model else
                         Listed(one, self.project.path, formats(one), None))
         self.list.show(rows, self.chosen and self.chosen.path, note)
 
@@ -634,9 +678,9 @@ class ModelTool(Tool):
         elif name == "o" and self.look_row.get_mapped():
             self.outline.set_active(not self.outline.get_active())
         elif name == "g":
-            self.moving.set_active(not self.moving.get_active())
+            self.press(self.moving)
         elif name == "r":
-            self.turning.set_active(not self.turning.get_active())
+            self.press(self.turning)
         else:
             return False
         return True

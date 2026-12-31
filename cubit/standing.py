@@ -29,7 +29,7 @@ class ModelLayer(SceneView):
         super().__init__(model, on_failure, can_target=False, visible=False)
         self.drawn, self._on_drawn = False, on_drawn
         self.view: Optional[View] = None
-        self.outlined = False
+        self.outlined = self.lit = False
         self._contour_from = None
 
     def prepare(self) -> None:
@@ -39,6 +39,12 @@ class ModelLayer(SceneView):
         self.view, self.outlined = view, outlined
         self.set_visible(view is not None)
         self.queue_render()
+
+    def light(self, lit: bool) -> None:
+        """Its edges, lightly: it is the chosen one, or the pointer is over it."""
+        if lit != self.lit:
+            self.lit = lit
+            self.queue_render()
 
     def draw_on(self, snapshot: Gtk.Snapshot, view: View, width: int, height: int, scale: float) -> None:
         """The same in another size, piece by piece: a whole photo would take hundreds of megabytes."""
@@ -76,11 +82,12 @@ class ModelLayer(SceneView):
             self.drawn = True
             GLib.idle_add(lambda: self._on_drawn() and False)
         self.scene.camera = _InWidget(self.view, self.get_width(), self.get_height())
-        if not self.outlined:
-            self.scene.draw(width, height)
-            return
-        self._find_contour(self.view.camera.eye)
-        self.scene.outline(width, height, self.get_scale_factor())
+        if self.outlined or self.lit:
+            self._find_contour(self.view.camera.eye)
+        if self.outlined:
+            self.scene.outline(width, height, self.get_scale_factor(), self.lit)
+        else:
+            self.scene.draw(width, height, self.get_scale_factor() if self.lit else 0)
 
 
 class _InWidget:

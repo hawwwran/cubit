@@ -21,7 +21,7 @@ from .shapes import Line, Point
 from .takenlist import KINDS, TakenList, Told, line as told
 from .waiting import Waiting
 from .widgets import toast
-from .zero import Surface, inside
+from .zero import Surface, Zero, inside
 
 READING = 1.5  # pixels on the screen: how exactly a person points
 
@@ -33,13 +33,15 @@ OPPOSITE = str.maketrans("+-", "-+")
 class PhotoMeasure(Tool):
     alone = True
 
-    def __init__(self, project: Project, rooms: Rooms, on_write: Callable[[List[Size]], None], listing: TakenList, models=None, begin: Optional[int] = None):
-        """`on_write` goes to the message being written, with the measurements. `listing` is the list of them,
-        which this tool answers for while it is there. `models` is the tool with the models over the photos, so
-        that one can measure to them: its `touch`, `seen` and `moved`. `begin` is the measurement to show first:
-        its place among those kept in the project."""
+    def __init__(self, project: Project, rooms: Rooms, zero: Zero, on_write: Callable[[List[Size]], None], listing: TakenList, models=None, begin: Optional[int] = None):
+        """`zero` knows whether a photo shows a cube. `on_write` goes to the message being written, with the
+        measurements. `listing` is the list of them, which this tool answers for while it is there. `models` is
+        the tool with the models over the photos, so that one can measure to them: its `touch`, `seen` and
+        `moved`. `begin` is the measurement to show first: its place among those kept in the project."""
         super().__init__(mode("cubit-ruler-symbolic", _("Measure"), _("Distances, heights, angles and areas on the photos (M)")))
         self.project, self._on_write, self._unsaved = project, on_write, 0
+        self._zero = zero
+        zero.changed.append(lambda: self.page and self.page.touched())
         self.models = models
         if models:
             models.moved.append(self._follow)
@@ -166,9 +168,13 @@ class PhotoMeasure(Tool):
             self.page.go_to(first)
 
     # --- the keyboard
+    def lacking(self) -> str:
+        photo, room = self.page.photo, self.it.room
+        return _("There is no cube in this photo") if self._zero.cubeless(photo) and not (room and photo in room.sizes) else ""
+
     def key(self, name: str) -> bool:
         if name == "m":
-            self.button.set_active(not self.active)
+            self.press(self.button)
         elif name in ("BackSpace", "Delete") and self.active:
             self.it.back()
         elif name in ("Return", "KP_Enter") and self.active and self.it.finish():

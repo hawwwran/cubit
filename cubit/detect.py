@@ -38,6 +38,12 @@ def parse(output: str) -> Optional[Found]:
 _READ = {"detect": parse, "camera": Shot.read}
 
 
+def cubes_of(path: Path) -> Optional[List[str]]:
+    """Those a photo shows, None while that is not known. It asks nothing."""
+    found = _known.get(("detect", str(path)))
+    return found.cubes if found else None
+
+
 def examine(path: Path, done: Callable[[Optional[Found]], None]) -> None:
     _ask("detect", path, done)
 

@@ -1,5 +1,6 @@
 """The models of a project in the list on the right of the window, each once with all the formats it was
-made in: the eye shows or hides it over the photos, a click opens it in 3D, the rest is behind its ⋯.
+made in: the eye shows or hides it over the photos, a click opens it in 3D, or chooses it over the photos
+while they are open, the rest is behind its ⋯.
 Who answers for what happens then is its driver: the tool over the photos while they are open, else
 the shelf."""
 
@@ -24,6 +25,7 @@ class Listed(NamedTuple):
     visible: Optional[bool]  # over the photos; None for one that cannot be shown there
     coming: bool = False  # shown, but not seen yet
     away: bool = False  # hidden while the photos are looked at
+    chosen_by_click: bool = False  # the photos are open and it can be shown over them: a click chooses it there, and 3D is in its menu
 
     @property
     def path(self) -> Path:
@@ -34,6 +36,7 @@ class Listed(NamedTuple):
 class Driver(Protocol):
     def eye(self, model: Path) -> None: ...
     def over(self, model: Path) -> None: ...  # shows it over the photos, ready to be moved
+    def pick(self, model: Path) -> None: ...  # a click on a row with chosen_by_click: chooses it, or lets go of the chosen one
     def delete(self, model: ModelSet) -> None: ...
     def point(self, model: Optional[Path]) -> None: ...
     def add(self) -> None: ...
@@ -76,7 +79,7 @@ class ModelList(Section):
     def _row(self, model: Listed) -> _Row:
         row = _Row(model, lambda: self._offer(row.model), self.draw)
         row.eye.connect("clicked", lambda *_a: self.driver.eye(model.path))
-        row.pick.connect("clicked", lambda *_a: self.on_view(model.path))
+        row.pick.connect("clicked", lambda *_a: self.driver.pick(model.path) if row.model.chosen_by_click else self.on_view(model.path))
         over = Gtk.EventControllerMotion()
         over.connect("enter", lambda *_a: self.driver.point(model.path))
         over.connect("leave", lambda *_a: self.driver.point(None))
@@ -165,6 +168,8 @@ class _Row(Gtk.Box):
         self.busy.set_spinning(model.coming)
         self.eye.set_tooltip_text(_("Hide the model (Space)") if model.visible else _("Show the model over the photos"))
         self.about.set_label(model.about)
-        self.pick.set_tooltip_text(f"{model.model.name}\n{formats(model.model)}" + ("\n" + _("Click to view it in 3D") if model.model.viewed else ""))
+        click = (_("Click to cancel the choice") if chosen else _("Click to choose it in the photo")) if model.chosen_by_click else \
+            _("Click to view it in 3D") if model.model.viewed else ""
+        self.pick.set_tooltip_text("\n".join(filter(None, (model.model.name, formats(model.model), click))))
         for name, on in (("chosen", chosen), ("away", model.away)):
             (self.add_css_class if on else self.remove_css_class)(name)

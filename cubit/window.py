@@ -662,8 +662,9 @@ class Window(Adw.ApplicationWindow):
     def _photo_tools(self, model: Optional[Path] = None, measurement: Optional[int] = None) -> List[Tool]:
         project = self.current.project
         rooms = Rooms(project.path / ".scene.json")
-        over = ModelTool(project, Zero(project, rooms), self._find_place, self.shelf.models, model)
-        return [over, PhotoMeasure(project, rooms, self._write_sizes, self.shelf.measurements, over, measurement), self._pin_tool(over.shown)]
+        zero = Zero(project, rooms)
+        over = ModelTool(project, zero, self._find_place, self.shelf.models, model)
+        return [over, PhotoMeasure(project, rooms, zero, self._write_sizes, self.shelf.measurements, over, measurement), self._pin_tool(over.shown)]
 
     def _pin_tool(self, over: Callable[[], str]) -> PinTool:
         return PinTool(self.current.project.path, self.composer.pins, self.composer.set_pins, self._write, over)

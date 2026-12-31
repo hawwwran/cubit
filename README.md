@@ -30,13 +30,16 @@ computer does the work, asks when something is unclear, and sends back pictures 
   window, to turn, move and zoom.
 - **Photos** open over the whole window: arrows go to the next one, scrolling zooms, Escape closes.
 - **Models in the photos:** the eye in the list on the right shows or hides each 3MF model; a click on it in
-  the photo, or *Show over the photos* in its menu, chooses it, and the bar at the top then sets how
-  transparent it is, or shows only its outline. What the agent measured stands over the real thing, to see
+  the photo, or on its row in that list while the photos are open, chooses it, and the bar at the top then
+  sets how transparent it is, or shows only its outline. The chosen one has its edges lit, and so has the one
+  under the pointer; another click on its row lets it go. What the agent measured stands over the real thing, to see
   whether it is right. In a photo of another place, with the cube in it, a model can be put where it should
   stand, and it then stands in all the other photos that show the cube too.
 - **Moving and turning them:** Move gives the chosen model an arrow for each axis and squares for two at once,
-  Rotate three rings that catch at right angles and every 15°. With both off nothing is in the way. Height 0
-  is the bottom of the lowest cube, or of the one that is clicked; a grid shows that surface.
+  Rotate three rings that catch at right angles and every 15°. With both off nothing is in the way. A tool that
+  has nothing to work with is grey and says why: Move and Rotate without a chosen model, Measure in a photo
+  without a cube. Height 0 is the bottom of the lowest cube, or of the one that is clicked; a grid shows
+  that surface.
 - **Undo and redo** in the photos, Ctrl+Z and Ctrl+Shift+Z: for placing and looks of the models, the measurements
   and the marks.
 - **Four sizes of the interface:** 90, 100, 125 and 150 %. Ctrl with the mouse wheel or with + and − goes

@@ -155,7 +155,7 @@ class PinTool(Tool):
 
     def key(self, name: str) -> bool:
         if name == "p":
-            self.button.set_active(not self.active)
+            self.press(self.button)
         elif name in ("BackSpace", "Delete") and self.active:
             if self.pins:
                 self._change(self.pins[:-1])

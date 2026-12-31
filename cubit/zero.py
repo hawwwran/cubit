@@ -28,6 +28,7 @@ class Zero:
         self.changed: List[Callable[[], None]] = []  # who wants to know
         self._shots: Dict[Path, Optional[Shot]] = {}
         self._asked: set = set()
+        self._examined: set = set()
 
     def _name(self, photo: Path) -> str:
         return str(photo.relative_to(self.project.path)) if self.project.path in photo.parents else ""
@@ -45,6 +46,15 @@ class Zero:
 
     def known(self, photo: Path) -> bool:
         return bool(self.shot(photo)) or photo in self._shots
+
+    def cubeless(self, photo: Path) -> bool:
+        """The photo is known to show no cube, so nothing stands in it and nothing is measured. While that
+        is not known it has the photo examined, and tells `changed` what came of it."""
+        cubes = detect.cubes_of(photo)
+        if cubes is None and photo not in self._examined:
+            self._examined.add(photo)
+            detect.examine(photo, lambda found: found and self._tell())  # never at once: only what is not known is asked
+        return cubes == []
 
     def shot(self, photo: Path) -> Optional[Shot]:
         return self._together.get(photo) or self.alone(photo)

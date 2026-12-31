@@ -129,6 +129,7 @@ class Projects(Scratch):
         self.assertEqual((len(p.model_sets()), made.exists()), (3, False))
 
     def test_a_model_of_another_kind_to_look_at(self):
+        from unittest import mock
         from cubit import importing
         p = projects.Store(self.dir / "p").create("x")
         step = p.path / "results/bracket.step"
@@ -144,6 +145,18 @@ class Projects(Scratch):
         importing.preview(p, step, lambda *told: said.append(told))  # as long as the model is the same, it is not made again
         self.assertEqual(said[-1], (kept, ""))
         self.assertNotIn(".previews", {path.relative_to(p.path).parts[0] for path, _parts in archive._files(p.path)})  # nor does it leave with the project
+        step.write_text("ISO-10303-21; another")  # asked for twice while it is being made: made once, and both are told
+        asked = []
+        with mock.patch.object(importing, "venv_python", return_value=self.dir), mock.patch.object(importing, "_to_3mf", lambda *call: asked.append(call)):
+            for _asker in range(2):
+                importing.preview(p, step, lambda *told: said.append(told))
+        self.assertEqual(len(asked), 1)
+        made, tell = asked[0][2:]
+        made.write_text("made now")
+        tell(made, "")
+        self.assertEqual(said[-2:], [(made, ""), (made, "")])
+        importing.preview(p, step, lambda *told: said.append(told))
+        self.assertEqual((len(said), said[-1]), (6, (made, "")))
 
     def test_a_photo_is_deleted(self):
         p = projects.Store(self.dir / "p").create("x")

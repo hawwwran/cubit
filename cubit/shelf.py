@@ -13,6 +13,7 @@ from gi.repository import Gtk
 from .i18n import _
 from .measuring import named, sizes_of
 from .modellist import Listed, ModelList, formats
+from .modelpicture import picture_for
 from .photolist import PhotoList
 from .projects import ModelSet, Project, Size
 from .takenlist import TakenList, Told, line
@@ -40,7 +41,7 @@ class Shelf(Gtk.ScrolledWindow):
         self.project: Optional[Project] = None
         self.viewing: Optional[Path] = None  # the model that is open in 3D
         self.photos = PhotoList(ways.photo, ways.delete_photo, ways.add_photos)
-        self.models = ModelList(ways.model, ways.gone)
+        self.models = ModelList(ways.model, ways.gone, lambda model, done: self.project and picture_for(self.project, model, done))
         self.measurements = TakenList()
         self._models, self._measurements = _Models(self), _Measurements(self)
         self.models.driver, self.measurements.driver = self._models, self._measurements

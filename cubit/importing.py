@@ -6,7 +6,7 @@ import logging
 import shutil
 import threading
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from gi.repository import GLib
 
@@ -19,6 +19,7 @@ from .session import run_lines
 
 log = logging.getLogger(__name__)
 Done = Callable[[Optional[Path], str], None]
+_making: Dict[Path, List[Done]] = {}  # previews on their way, and who waits for each
 
 
 def add_model(project: Project, source: Path, done: Done) -> None:
@@ -57,14 +58,21 @@ def preview(project: Project, source: Path, done: Done) -> None:
         done(None, _("This model cannot be read"))
         return
     shown = folder / f"{about.st_mtime_ns}-{about.st_size}.3mf"
-    if shown.is_file():
+    if shown in _making:  # asked for twice, by the list for a picture and by a click: the second would delete what the first writes
+        _making[shown].append(done)
+    elif shown.is_file():
         done(shown, "")
     elif not venv_python().exists():
         done(None, _("Finish the setup of Cubit first; it is needed for this kind of model"))
     else:
         shutil.rmtree(folder, ignore_errors=True)  # of the model as it was before
         folder.mkdir(parents=True, exist_ok=True)
-        _to_3mf(project, source, shown, done)
+        _making[shown] = [done]
+
+        def made(*found) -> None:
+            for told in _making.pop(shown):
+                told(*found)
+        _to_3mf(project, source, shown, made)
 
 
 def _convert(project: Project, kept: Path, done: Done) -> None:

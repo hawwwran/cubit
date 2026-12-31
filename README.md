@@ -146,6 +146,7 @@ someone who sets out to break it.
 | `exporting.py` | saving a photo with what the tools show over it |
 | `history.py` | undo and redo for the tools over the photos |
 | `importing.py` | adding the user's own models, and making a 3MF of a model of another kind, to look at |
+| `modelpicture.py` | a picture for a model that brings none, drawn once and kept with the project |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
 | `zoom.py`, `zoom.css` | the size of the whole interface: the text scale, the app's stylesheet with its lengths multiplied, the wheel and the keys; the toolkit's own controls at another size |
 | `onphoto.py`, `beside.py` | measuring on photos: the tool, the second photo beside |

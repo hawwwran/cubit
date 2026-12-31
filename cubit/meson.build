@@ -25,6 +25,7 @@ python.install_sources(
     'measuring.py',
     'mesh.py',
     'modellist.py',
+    'modelpicture.py',
     'moving.py',
     'onphoto.py',
     'overlay.py',

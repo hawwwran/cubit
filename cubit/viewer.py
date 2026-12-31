@@ -50,6 +50,14 @@ def picture_of(path: Path, done: Callable[[Optional[Gdk.Texture]], None]) -> Non
     in_background(lambda: _texture(mesh.thumbnail(path)), done)
 
 
+def draw_picture(shown: Path, kept: Path, done: Callable[[bool], None]) -> None:
+    """Keeps a picture of a 3MF, as the viewer first shows it, in the PNG `kept`; done(whether it is there), on the main thread."""
+    def seen(model: Optional[mesh.Model]) -> None:
+        picture = _drawn(model) if model else None
+        done(bool(picture) and picture.save_to_png(str(kept)))
+    in_background(lambda: mesh.load(shown), seen)
+
+
 class ModelCard(Gtk.Box):
     """A model among the results: its picture, which opens the viewer, over the usual file card."""
 

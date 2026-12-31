@@ -39,15 +39,18 @@ class Driver(Protocol):
     def add(self) -> None: ...
 
 
+Draw = Callable[[Path, Callable[[Optional[Path]], None]], None]  # (the model, done(its picture or None))
+
+
 def formats(model: ModelSet) -> str:
     return " · ".join(dict.fromkeys(Path(name).suffix[1:].upper() for name in model.files))
 
 
 class ModelList(Section):
-    def __init__(self, on_view: Callable[[Path], None], on_gone: Callable[[], None]):
-        """`on_view` opens a model in 3D; `on_gone` is told that one was deleted."""
+    def __init__(self, on_view: Callable[[Path], None], on_gone: Callable[[], None], draw: Draw):
+        """`on_view` opens a model in 3D; `on_gone` is told that one was deleted; `draw` makes a picture of a model that brings none."""
         super().__init__(_("Models"), _("There is no model yet. Add your own, or let the agent make one."))
-        self.on_view, self.on_gone = on_view, on_gone
+        self.on_view, self.on_gone, self.draw = on_view, on_gone, draw
         self.driver: Optional[Driver] = None
         self.action("list-add-symbolic", _("Add your own model: STEP, STL, 3MF or OBJ"), lambda: self.driver.add())
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -71,7 +74,7 @@ class ModelList(Section):
         self.tell(len(models), note)
 
     def _row(self, model: Listed) -> _Row:
-        row = _Row(model, lambda: self._offer(row.model))
+        row = _Row(model, lambda: self._offer(row.model), self.draw)
         row.eye.connect("clicked", lambda *_a: self.driver.eye(model.path))
         row.pick.connect("clicked", lambda *_a: self.on_view(model.path))
         over = Gtk.EventControllerMotion()
@@ -104,9 +107,9 @@ class ModelList(Section):
 
 
 class _Row(Gtk.Box):
-    def __init__(self, model: Listed, offer: Callable[[], List[Entry]]):
+    def __init__(self, model: Listed, offer: Callable[[], List[Entry]], draw: Draw):
         super().__init__(css_classes=["row"])
-        self.model = model
+        self.model, self._draw = model, draw
         self.eye = Gtk.Button(css_classes=["flat", "circular"], valign=Gtk.Align.CENTER, focus_on_click=False)
         self.seen, self.busy = Gtk.Image(), Gtk.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True)
@@ -131,7 +134,8 @@ class _Row(Gtk.Box):
         self._picture()
 
     def _picture(self) -> None:
-        """The picture inside its 3MF, which shows it from one side; else one that lies beside it, as the app draws for a result."""
+        """The picture inside its 3MF, which shows it from one side; else one that lies beside it, as the app draws
+        for a result; else one that is drawn now, of a model that can be looked at."""
         def loaded(texture) -> None:
             if texture:
                 self.picture.set_paintable(texture)
@@ -140,10 +144,12 @@ class _Row(Gtk.Box):
         def beside(texture=None) -> None:
             path = self.model.path
             drawn = next((path.with_suffix(ext) for ext in sorted(IMAGE_TYPES) if path.with_suffix(ext).is_file()), None)
-            if texture or not drawn:
+            if texture:
                 loaded(texture)
-            else:
+            elif drawn:
                 load_texture(drawn, 120, loaded)
+            elif self.model.model.viewed:
+                self._draw(path, lambda kept: kept and load_texture(kept, 120, loaded))
         if self.model.model.shown:
             picture_of(self.model.path, beside)
         else:

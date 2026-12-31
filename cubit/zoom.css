@@ -1,0 +1,14 @@
+/* The toolkit's own controls at another size than the usual. Each length is what libadwaita has at
+   100 %; zoom.py multiplies them and loads this only away from 100 %, where the toolkit is left alone. */
+
+/* Icons take their size from what they are in, unless something sets one. */
+window, tooltip { -gtk-icon-size: 16px; }
+.normal-icons { -gtk-icon-size: 16px; }
+.large-icons { -gtk-icon-size: 32px; }
+
+/* What is drawn at a size of its own. */
+check, radio { min-width: 14px; min-height: 14px; -gtk-icon-size: 14px; }
+scale > trough > slider { min-width: 20px; min-height: 20px; margin: -8px; }
+/* A larger thumb reaches further down, so the marks and their labels move with it. */
+scale.horizontal > marks.bottom { margin-top: 6px; }
+scale.horizontal > marks indicator { min-height: 6px; }

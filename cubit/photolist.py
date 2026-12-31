@@ -59,7 +59,7 @@ class _Tile(Gtk.Overlay):
     def __init__(self, path: Path, on_open: Callable[[Path], None], offer: Callable[[Path], List[Entry]]):
         super().__init__(css_classes=["tile"], overflow=Gtk.Overflow.HIDDEN)
         picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-        frame = Gtk.Overlay(child=Gtk.Box(height_request=60))
+        frame = Gtk.Overlay(child=Gtk.Box(css_classes=["tile-size"]))
         frame.add_overlay(picture)  # there it takes the size of the box, not of the photo
         button = Gtk.Button(child=frame, tooltip_text=path.name, css_classes=["flat"], focus_on_click=False)
         button.connect("clicked", lambda *_a: on_open(path))
@@ -79,7 +79,7 @@ class _Tile(Gtk.Overlay):
             if texture:
                 picture.set_paintable(texture)
             else:
-                frame.add_overlay(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=24))
+                frame.add_overlay(Gtk.Image(icon_name="image-x-generic-symbolic", css_classes=["icon-24"]))
         load_texture(path, 200, loaded)
         detect.examine(path, self._found)
 

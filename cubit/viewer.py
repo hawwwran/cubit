@@ -57,7 +57,7 @@ class ModelCard(Gtk.Box):
         """`on_photos` shows the model over the photos."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.START, css_classes=["model"], overflow=Gtk.Overflow.HIDDEN)
         self.path = path
-        self.tile = Gtk.Button(css_classes=["flat", "stage"], tooltip_text=_("View in 3D"), height_request=280)
+        self.tile = Gtk.Button(css_classes=["flat", "stage"], tooltip_text=_("View in 3D"))
         self.tile.connect("clicked", lambda *_a: self.view())
         self.stage = Gtk.Overlay(child=self.tile)
         over = Gtk.Button(child=Adw.ButtonContent(icon_name="image-x-generic-symbolic", label=_("Show in photos")), css_classes=["on-tile"],
@@ -224,6 +224,8 @@ class ModelView(SceneView):
         self._pinched = scale
 
     def _key(self, _controller, key: int, _code, state) -> bool:
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):  # those are the window's, as Ctrl with plus is
+            return False
         step, name = .12, Gdk.keyval_name(key) or ""
         action = {
             "Left": ("turn", -step, 0), "Right": ("turn", step, 0), "Up": ("turn", 0, step), "Down": ("turn", 0, -step),
@@ -237,7 +239,7 @@ class ModelView(SceneView):
         }.get(name.lower() if len(name) == 1 else name)
         if name == "Escape":
             return self.tools.cancel()
-        if tool and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+        if tool:
             tool()
             return True
         if action:
@@ -262,7 +264,7 @@ class ModelPage(Adw.NavigationPage):
             button.connect("clicked", lambda b, a=action: a(b, path))
             header.pack_end(button)
         busy = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        busy.append(Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER))
+        busy.append(Gtk.Spinner(spinning=True, css_classes=["icon-32"], halign=Gtk.Align.CENTER))
         busy.append(Gtk.Label(label=_("Preparing the model"), css_classes=["dim-label"], visible=wait))
         self.content = Adw.ToolbarView(content=busy)
         self.content.add_top_bar(header)

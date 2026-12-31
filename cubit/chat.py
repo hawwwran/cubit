@@ -84,7 +84,7 @@ class Answer(Gtk.Box):
         self.message, self.folder, self.chat = message, folder, chat
         self.asked = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.again: Optional[Gtk.Widget] = None
-        self.append(Gtk.Image(icon_name="com.hawwwran.cubit", pixel_size=32, valign=Gtk.Align.START))
+        self.append(Gtk.Image(icon_name="com.hawwwran.cubit", css_classes=["icon-32"], valign=Gtk.Align.START))
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
         self.append(self.body)
         self.parts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -167,7 +167,7 @@ class Answer(Gtk.Box):
                 pictures.append(ModelCard(path, self.chat.on_model))
             else:
                 card = FileCard(path)
-                card.set_size_request(290, -1)
+                card.add_css_class("wide")
                 cards.append(card)
                 card.get_parent().set_focusable(False)
         for box in (pictures, cards):
@@ -260,7 +260,7 @@ class ChatView(Gtk.Stack):
     def _welcome(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER, margin_start=18, margin_end=18,
                       margin_top=18, margin_bottom=18)
-        box.append(Gtk.Image(icon_name="com.hawwwran.cubit", pixel_size=104))
+        box.append(Gtk.Image(icon_name="com.hawwwran.cubit", css_classes=["icon-104"]))
         self.hero = Gtk.Label(css_classes=["hero"], wrap=True, justify=Gtk.Justification.CENTER)
         box.append(self.hero)
         box.append(Gtk.Label(label=_("Drop in photos that show a measuring cube and say what you need."), wrap=True,
@@ -269,7 +269,7 @@ class ChatView(Gtk.Stack):
                             row_spacing=10, homogeneous=True)
         for icon, title, text in IDEAS:
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            inner.append(Gtk.Image(icon_name=icon, pixel_size=22, halign=Gtk.Align.START, css_classes=["accent"]))
+            inner.append(Gtk.Image(icon_name=icon, halign=Gtk.Align.START, css_classes=["accent", "icon-22"]))
             inner.append(Gtk.Label(label=_(title), xalign=0, css_classes=["heading"], wrap=True))
             button = Gtk.Button(child=inner, css_classes=["card", "idea"])
             button.connect("clicked", lambda _b, t=text: self.on_words(_(t)))

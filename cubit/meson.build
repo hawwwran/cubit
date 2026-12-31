@@ -56,6 +56,8 @@ python.install_sources(
     'widgets.py',
     'window.py',
     'zero.py',
+    'zoom.css',
+    'zoom.py',
   ],
   subdir: 'cubit',
 )

@@ -13,7 +13,7 @@ class Waiting(Gtk.Box):
     def __init__(self):
         super().__init__(css_classes=["waiting"], visible=False)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card"], halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True)
-        self.spinner = Gtk.Spinner(width_request=32, height_request=32)
+        self.spinner = Gtk.Spinner(css_classes=["icon-32"])
         self.title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, css_classes=["heading"])
         self.step = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
         self.bar = Gtk.ProgressBar()

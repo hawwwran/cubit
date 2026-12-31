@@ -108,10 +108,11 @@ def clear(box: Gtk.Widget) -> None:
 class Photo(Gtk.Overlay):
     """A square thumbnail, with what the cube detector found once it is known."""
 
-    def __init__(self, path: Path, size: int = 96, on_remove: Optional[Callable] = None, on_open: Optional[Callable] = None):
-        super().__init__(css_classes=["photo"], overflow=Gtk.Overflow.HIDDEN, width_request=size, height_request=size)
+    def __init__(self, path: Path, size: int, on_remove: Optional[Callable] = None, on_open: Optional[Callable] = None):
+        """`size` is in pixels at the usual zoom; the stylesheet has a class for each one in use."""
+        super().__init__(css_classes=["photo", f"size-{size}"], overflow=Gtk.Overflow.HIDDEN)
         self.path = path
-        self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=size, height_request=size, can_shrink=True)
+        self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
         self._tell(path.name)
         self.set_child(self.picture)
         self.badge = Gtk.Label(css_classes=["badge"], halign=Gtk.Align.START, valign=Gtk.Align.END, visible=False)
@@ -132,7 +133,7 @@ class Photo(Gtk.Overlay):
             if texture:
                 self.picture.set_paintable(texture)
             else:
-                self.set_child(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=32, opacity=.5, tooltip_text=self.picture.get_tooltip_text()))
+                self.set_child(Gtk.Image(icon_name="image-x-generic-symbolic", css_classes=["icon-32"], opacity=.5, tooltip_text=self.picture.get_tooltip_text()))
         load_texture(path, size * 2 if size < 200 else size, loaded)
 
     def _tell(self, tip: str) -> None:
@@ -169,7 +170,7 @@ def _grade(quality: Quality) -> Gtk.Widget:
 
 
 def _review(quality: Quality) -> Gtk.Widget:
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, width_request=300)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["review-size"])
     top = Gtk.Box(spacing=10)
     top.append(Gtk.Label(label=f"{quality.score}/10", css_classes=["badge", quality.level], valign=Gtk.Align.CENTER))
     top.append(Gtk.Label(label=_("Quality of the photo"), xalign=0, css_classes=["heading"]))
@@ -260,34 +261,42 @@ class Scaled(Gtk.Widget):
 
 class PhotoGrid(Gtk.LayoutManager):
     """Photos in rows of two to four, 4:3, the rows set to the right."""
-    GAP, LEAST, MOST = 8, 112, 168
+    LEAST = 112  # pixels at the usual zoom, the `size` to make the photos with; the other lengths follow what the style makes of it
 
     def do_get_request_mode(self, _widget):
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def _cells(self, count, width):
-        columns = min(count, 4, max(1, (width + self.GAP) // (130 + self.GAP)))
+    @staticmethod
+    def _lengths(children):
+        """The least and the most a photo is wide, and the gap between two."""
+        least = children[0].measure(Gtk.Orientation.HORIZONTAL, -1)[0] if children else PhotoGrid.LEAST
+        return least, least * 3 // 2, least // 14
+
+    def _cells(self, children, width):
+        count, (least, most, gap) = len(children), self._lengths(children)
+        columns = min(count, 4, max(1, (width + gap) // (least * 7 // 6 + gap)))
         columns = max(columns, min(count, 2))
-        cell = max(self.LEAST, min(self.MOST, (width - self.GAP * (columns - 1)) // columns))
-        return columns, cell, max(self.LEAST, cell * 3 // 4)
+        cell = max(least, min(most, (width - gap * (columns - 1)) // columns))
+        return columns, cell, max(least, cell * 3 // 4), gap
 
     def do_measure(self, widget, orientation, for_size):
-        count = len(list(widget))
-        wide = lambda n, cell: n * cell + (n - 1) * self.GAP  # noqa: E731
+        children = list(widget)
+        count, (least, most, gap) = len(children), self._lengths(children)
+        wide = lambda n, cell: n * cell + (n - 1) * gap  # noqa: E731
         if orientation == Gtk.Orientation.HORIZONTAL:
-            return wide(min(count, 2), self.LEAST), wide(min(count, 4), self.MOST), -1, -1
-        columns, _cell, high = self._cells(count, for_size if for_size > 0 else 10000)
+            return wide(min(count, 2), least), wide(min(count, 4), most), -1, -1
+        columns, _cell, high, _gap = self._cells(children, for_size if for_size > 0 else 10000)
         return (total := wide(-(-count // columns), high)), total, -1, -1
 
     def do_allocate(self, widget, width, _height, _baseline):
         children = list(widget)
-        columns, cell, high = self._cells(len(children), width)
+        columns, cell, high, gap = self._cells(children, width)
         for i, child in enumerate(children):
             row = children[i - i % columns:][:columns]
             place = Gdk.Rectangle()
             place.width, place.height = cell, high
-            place.x = width - len(row) * cell - (len(row) - 1) * self.GAP + (i % columns) * (cell + self.GAP)
-            place.y = (i // columns) * (high + self.GAP)
+            place.x = width - len(row) * cell - (len(row) - 1) * gap + (i % columns) * (cell + gap)
+            place.y = (i // columns) * (high + gap)
             child.measure(Gtk.Orientation.HORIZONTAL, -1)  # GTK wants to be asked before it is told
             child.size_allocate(place, -1)
 
@@ -345,7 +354,7 @@ class FileCard(Gtk.Box):
         super().__init__(spacing=12, css_classes=["file"])
         ext = path.suffix.lower()
         icon = "cubit-model-symbolic" if ext in MODEL_TYPES and ext != ".dxf" else "cubit-plan-symbolic" if ext == ".dxf" else "text-x-generic-symbolic"
-        self.append(Gtk.Image(icon_name=icon, pixel_size=20, css_classes=["kind"], valign=Gtk.Align.CENTER))
+        self.append(Gtk.Image(icon_name=icon, css_classes=["kind", "icon-20"], valign=Gtk.Align.CENTER))
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
         text.append(Gtk.Label(label=path.name, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["heading"]))
         size = path.stat().st_size if path.exists() else 0

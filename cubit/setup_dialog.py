@@ -12,6 +12,7 @@ from .host import host_cmd
 from .i18n import _
 from .session import run_lines
 from .toolbox import Status, setup_argv
+from .zoom import sp
 
 APPARMOR = """sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
 abi <abi/4.0>,
@@ -51,7 +52,7 @@ def check(settings: Dict, done: Callable[[Status], None]) -> None:
 
 class SetupDialog(Adw.Dialog):
     def __init__(self, status: Optional[Status], settings: dict, on_status: Callable[[Status], None]):
-        super().__init__(title=_("Setup"), content_width=560, content_height=560)
+        super().__init__(title=_("Setup"), content_width=sp(560), content_height=sp(560))
         self.settings, self.on_status = settings, on_status
         self.installing = False
         page = Adw.PreferencesPage()

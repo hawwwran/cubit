@@ -115,7 +115,7 @@ class ModelTool(Tool):
 
     @staticmethod
     def _slider(name: str, adjustment: Gtk.Adjustment) -> Gtk.Scale:
-        slider = Gtk.Scale(adjustment=adjustment, draw_value=False, width_request=130, focus_on_click=False, tooltip_text=name)
+        slider = Gtk.Scale(adjustment=adjustment, draw_value=False, css_classes=["short"], focus_on_click=False, tooltip_text=name)
         slider.update_property([Gtk.AccessibleProperty.LABEL], [name])
         return slider
 

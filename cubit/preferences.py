@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from .agents import AGENTS, environment
 from .claude import MODELS
@@ -11,6 +11,7 @@ from .i18n import _
 from .session import run_lines
 from .settings import CUBES
 from .toolbox import SkillStatus, skill_argv
+from .zoom import PERCENTS, Zoom
 
 # state: (subtitle, icon, its colour, button)
 SKILL_STATES = {
@@ -22,9 +23,9 @@ SKILL_STATES = {
 
 
 class Preferences(Adw.PreferencesDialog):
-    """Changes apply as they are made; on_change() saves them. `agent` is the one in use now."""
+    """Changes apply as they are made; on_change() saves them. `agent` is the one in use now. The size is the zoom's own to keep."""
 
-    def __init__(self, settings: dict, agent: str, on_change: Callable[[], None]):
+    def __init__(self, settings: dict, agent: str, on_change: Callable[[], None], zoom: Zoom):
         super().__init__(title=_("Preferences"))
         self.settings, self.agent, self.on_change = settings, agent, on_change
 
@@ -58,6 +59,49 @@ class Preferences(Adw.PreferencesDialog):
                 group.add(row)
             page.add(group)
         self.add(page)
+
+        page = Adw.PreferencesPage(title=_("Appearance"), icon_name="preferences-desktop-appearance-symbolic")
+        page.add(self._size_group(zoom))
+        self.add(page)
+
+    def _size_group(self, zoom: Zoom) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title=_("Size"), description=_("Of the text and of everything else. Also Ctrl with the mouse wheel, or Ctrl with +, − and 0."))
+        slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, len(PERCENTS) - 1, 1)
+        slider.set_round_digits(0)
+        slider.set_has_origin(False)
+        slider.add_css_class("size-slider")
+        slider.update_property([Gtk.AccessibleProperty.LABEL], [_("Size")])
+        for step, percent in enumerate(PERCENTS):
+            slider.add_mark(step, Gtk.PositionType.BOTTOM, _("{percent}%").format(percent=percent))
+        slider.set_value(zoom.props.step)
+        held = False
+
+        # While it is dragged the size waits: the slider would move under the pointer with all the rest.
+        def chosen(*_args) -> bool:
+            if not held:
+                focused = slider.is_focus()
+                zoom.props.step = round(slider.get_value())
+                if focused:  # at some sizes libadwaita lays the dialog out anew, and the focus is gone with the old layout
+                    GLib.timeout_add(150, lambda: slider.get_mapped() and not slider.is_focus() and slider.grab_focus() and GLib.SOURCE_REMOVE)
+            return GLib.SOURCE_REMOVE
+
+        def button(controller: Gtk.EventControllerLegacy, _event) -> bool:
+            nonlocal held
+            kind = controller.get_current_event().get_event_type()
+            if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.TOUCH_BEGIN):
+                held = True
+            elif kind in (Gdk.EventType.BUTTON_RELEASE, Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL):
+                held = False
+                GLib.idle_add(chosen)  # once the slider has made of the release what it does
+            return False
+        watch = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        watch.connect("event", button)
+        slider.add_controller(watch)
+        slider.connect("value-changed", chosen)
+        follow = zoom.connect("notify::step", lambda *_a: held or slider.set_value(zoom.props.step))
+        self.connect("closed", lambda *_a: zoom.disconnect(follow))
+        group.add(Adw.PreferencesRow(child=slider, activatable=False))
+        return group
 
     def _set(self, key: str, value) -> None:
         self.settings[key] = value

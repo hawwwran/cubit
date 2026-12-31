@@ -33,6 +33,7 @@ from .toolbox import Status
 from .viewer import ModelPage
 from .widgets import choose_models, choose_photos, save_as
 from .zero import Zero
+from .zoom import sp, step_of
 
 LEVELS = {GOOD: _("Good for measuring."), FAIR: _("They can be measured in, with limits. The note under the photos says more."),
           BAD: _("Not enough to measure in. The note under the photos says what is missing.")}
@@ -63,7 +64,7 @@ class ProjectRow(Gtk.ListBoxRow):
         self.counts = {}
         for kind, icon, _words in self.COUNTS:
             pill = self.counts[kind] = Gtk.Box(spacing=4, css_classes=["count"], valign=Gtk.Align.CENTER)
-            pill.append(Gtk.Image(icon_name=icon, pixel_size=12))
+            pill.append(Gtk.Image(icon_name=icon, css_classes=["icon-12"]))
             pill.append(Gtk.Label())
             pills.append(pill)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=6, margin_bottom=10, margin_start=12, margin_end=6)
@@ -114,8 +115,7 @@ class ProjectRow(Gtk.ListBoxRow):
 class Window(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application, store: Optional[Store] = None):
         self.settings = settings_store.load()
-        super().__init__(application=app, title="Cubit", default_width=self.settings["width"], default_height=self.settings["height"],
-                         width_request=360, height_request=420)
+        super().__init__(application=app, title="Cubit", default_width=self.settings["width"], default_height=self.settings["height"])
         self.store = store or Store()
         self.sessions: Dict[str, Session] = {}
         self.status: Optional[Status] = None
@@ -146,6 +146,11 @@ class Window(Adw.ApplicationWindow):
         self.split.set_sidebar(self._sidebar())
         self.split.set_content(self._content())
         self.connect("close-request", self._close)
+        self.zoom = app.zoom
+        self.zoom.props.step = step_of(self.settings["zoom"])
+        self.zoom.serve(self)
+        self.zoom.connect("notify::step", self._zoomed)
+        self._zoomed()
         for name, action, keys in (("new-project", self.new_project, "<Control>n"), ("import-project", self.import_project, ""), ("preferences", self.show_preferences, "<Control>comma"),
                                    ("setup", self.show_setup, ""), ("add-photos", lambda: self.current and self.composer.choose(), "<Control>o")):
             entry = Gio.SimpleAction.new(name, None)
@@ -166,7 +171,7 @@ class Window(Adw.ApplicationWindow):
         view = Adw.ToolbarView()
         header = Adw.HeaderBar(show_title=False)
         brand = Gtk.Box(spacing=8, margin_start=4)
-        brand.append(Gtk.Image(icon_name="com.hawwwran.cubit", pixel_size=22))
+        brand.append(Gtk.Image(icon_name="com.hawwwran.cubit", css_classes=["icon-22"]))
         brand.append(Gtk.Label(label="Cubit", css_classes=["sidebar-title"]))
         header.pack_start(brand)
         menu = Gio.Menu()
@@ -257,7 +262,7 @@ class Window(Adw.ApplicationWindow):
     def _drop_area(self) -> Gtk.Widget:
         area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["area"], hexpand=True, vexpand=True)
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, vexpand=True)
-        inner.append(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=64, css_classes=["accent"]))
+        inner.append(Gtk.Image(icon_name="image-x-generic-symbolic", css_classes=["accent", "icon-64"]))
         inner.append(Gtk.Label(label=_("Drop photos or models here"), css_classes=["title-2"]))
         area.append(inner)
         cover = Gtk.Box(css_classes=["drop"])
@@ -730,9 +735,15 @@ class Window(Adw.ApplicationWindow):
         SetupDialog(self.status, self.settings, self._checked).present(self)
 
     def show_preferences(self) -> None:
-        dialog = Preferences(self.settings, agents.current(self.settings, self.status), self._changed)
+        dialog = Preferences(self.settings, agents.current(self.settings, self.status), self._changed, self.zoom)
         dialog.connect("closed", lambda *_a: check(self.settings, self._checked))
         dialog.present(self)
+
+    def _zoomed(self, *_args) -> None:
+        self.set_size_request(max(360, sp(360)), max(420, sp(420)))  # the least it is of use at grows with the text; libadwaita's dialogs need the 360
+        if step_of(self.settings["zoom"]) != self.zoom.props.step:
+            self.settings["zoom"] = self.zoom.percent
+            settings_store.save(self.settings)
 
     def _changed(self) -> None:
         settings_store.save(self.settings)

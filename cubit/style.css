@@ -31,6 +31,9 @@ row:selected .waiting { color: inherit; }
 .steps .step { font-family: monospace; font-size: .86em; opacity: .7; }
 
 .photo { border-radius: 12px; background-color: alpha(currentColor, .07); }
+.photo.size-76 { min-width: 76px; min-height: 76px; }
+.photo.size-112 { min-width: 112px; min-height: 112px; }
+.photo.sizes { min-width: 112px; min-height: 76px; }
 .photo picture, picture.photo { border-radius: 12px; }
 .badge { font-size: .74em; font-weight: 700; border-radius: 99px; padding: 1px 8px; margin: 5px; color: #fff; background-color: rgba(20, 30, 32, .62); }
 .badge.found { background-color: #0f7a72; }
@@ -47,6 +50,7 @@ menubutton.badge > button:hover, menubutton.badge > button:checked { background-
 .set-note .heading { font-size: .95em; }
 .composer .set-note { margin: 2px 5px 0; }
 .review contents { padding: 14px; font-size: 1rem; font-weight: normal; }
+.review-size { min-width: 300px; }
 .review .badge { margin: 0; font-size: .95em; }
 .level { min-width: 9px; min-height: 9px; border-radius: 99px; background-color: #2c7d3a; }
 .level.fair { background-color: #d9731f; }
@@ -57,6 +61,7 @@ menubutton.badge > button:hover, menubutton.badge > button:checked { background-
 
 .preview { border-radius: 14px; background-color: #fff; border: 1px solid alpha(currentColor, .1); padding: 0; }
 .file { border-radius: 14px; background-color: alpha(currentColor, .045); border: 1px solid alpha(currentColor, .08); padding: 9px 10px 9px 12px; }
+.file.wide { min-width: 266px; }
 .file .kind { border-radius: 10px; background-color: alpha(@accent_bg_color, .15); color: @accent_color; padding: 9px; }
 
 .composer { border-radius: 20px; background-color: @card_bg_color; border: 1px solid alpha(currentColor, .13); box-shadow: 0 2px 10px alpha(black, .06); padding: 7px; }
@@ -83,11 +88,24 @@ menubutton.badge > button:hover, menubutton.badge > button:checked { background-
 .idea { border-radius: 16px; padding: 14px 16px; }
 
 flowboxchild { padding: 0; }
+scale.short { min-width: 106px; }
+.size-slider { margin: 6px 22px 2px; }
+
+/* Sizes are here, not in the code, so that the zoom multiplies them. */
+.icon-12 { -gtk-icon-size: 12px; }
+.icon-18 { -gtk-icon-size: 18px; }
+.icon-20 { -gtk-icon-size: 20px; }
+.icon-22 { -gtk-icon-size: 22px; }
+.icon-24 { -gtk-icon-size: 24px; }
+.icon-32 { -gtk-icon-size: 32px; }
+.icon-64 { -gtk-icon-size: 64px; }
+.icon-104 { -gtk-icon-size: 104px; }
 
 /* Neutral and not too dark or light, so that both black and white models stand out. */
 .stage { background: linear-gradient(to bottom, mix(@window_bg_color, #9aa5a8, .12), mix(@window_bg_color, #9aa5a8, .5)); }
 .model { border-radius: 14px; border: 1px solid alpha(currentColor, .1); }
 .model > .stage { border-radius: 0; padding: 0; }
+button.stage { min-height: 270px; }
 .model > .stage:hover { filter: brightness(1.03); }
 .model > .file { border-radius: 0; border-width: 1px 0 0 0; }
 .hint { font-size: .85em; opacity: .65; margin: 14px; }
@@ -114,6 +132,7 @@ flowboxchild { padding: 0; }
 .listing .fold { padding: 3px 6px 3px 2px; }
 .listing .fold .count { font-weight: 600; }
 .tile { border-radius: 9px; }
+.tile-size { min-height: 60px; }
 .tile > button { padding: 0; border-radius: 9px; }
 .tile > button picture { border-radius: 9px; }
 .tile.shown { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px #2fb3a8; }
@@ -123,6 +142,7 @@ flowboxchild { padding: 0; }
 /* Not while it merely has the focus: it keeps that after its menu is closed. */
 .tile:hover .tile-more > button, .tile-more > button:checked, .tile-more > button:focus-visible { opacity: 1; }
 .model-picture { border-radius: 7px; background-color: alpha(currentColor, .07); }
+.model-size { min-width: 40px; min-height: 34px; }
 .listing .measured { padding: 2px 0; }
 .listing .measured .words { padding: 3px 6px; border-radius: 9px; }
 .listing .measured .words:hover { background-color: alpha(currentColor, .07); }
@@ -137,6 +157,7 @@ flowboxchild { padding: 0; }
 .beside .name { padding: 4px 11px; border-radius: 99px; font-size: .85em; }
 .strip { background-color: #202425; }
 .thumb { padding: 0; border-radius: 8px; opacity: .55; }
+.thumb-size { min-width: 72px; min-height: 54px; }
 .thumb:hover { opacity: .85; }
 .thumb.shown { opacity: 1; box-shadow: 0 0 0 2px #202425, 0 0 0 4px #2fb3a8; }
 .on-tile { margin: 10px; background-color: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 6px alpha(black, .16); }

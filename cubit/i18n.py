@@ -231,7 +231,8 @@ CS = {
     "Another version in your Claude account": "Jiná verze v tvém účtu Claude",
     "Claude Code gets it from your account and could use it instead. Remove it among the skills in Claude's settings.":
         "Claude Code ji dostává z tvého účtu a mohl by použít ji. Odeber ji mezi skilly v nastavení Claude.",
-    "Cubes": "Kostky",
+    "Cubes": "Kostky", "Appearance": "Vzhled", "Size": "Velikost", "{percent}%": "{percent} %",
+    "Of the text and of everything else. Also Ctrl with the mouse wheel, or Ctrl with +, − and 0.": "Písma i všeho ostatního. Jde to i přes Ctrl a kolečko myši nebo přes Ctrl a +, − a 0.",
     "Measure each printed cube with a caliper. An error of 0.1 mm in the pattern makes about 7 mm over 5 metres.":
         "Každou vytištěnou kostku změř posuvkou. Chyba 0,1 mm na vzoru udělá na 5 metrech asi 7 mm.",
     "Edge of the cube (mm)": "Hrana kostky (mm)", "Width of the black pattern (mm)": "Šířka černého vzoru (mm)",

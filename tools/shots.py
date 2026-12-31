@@ -2,7 +2,7 @@
 """Pictures of the app without a person at it: tools/shots.py OUTDIR SCENE...
 
 Runs the real window under Xvfb against tests/fake-claude (or fake-codex with
-SHOT_AGENT=codex) and a scratch data folder.
+SHOT_AGENT=codex) and a scratch data folder. SHOT_ZOOM is the size of the interface in percent.
 Needs python3-gi, Xvfb, xdotool and ImageMagick's `import`."""
 import os
 import shutil
@@ -39,7 +39,7 @@ from cubit import app as app_module, settings  # noqa: E402
 from cubit.viewer import ModelPage  # noqa: E402
 
 width, height = map(int, os.environ.get("SHOT_SIZE", "1180x820").split("x"))
-settings.save({**settings.load(), "agent": os.environ.get("SHOT_AGENT", ""),
+settings.save({**settings.load(), "agent": os.environ.get("SHOT_AGENT", ""), "zoom": int(os.environ.get("SHOT_ZOOM", "100")),
                "claude_path": str(ROOT / "tests/fake-claude"), "codex_path": str(ROOT / "tests/fake-codex"), "width": width, "height": height})
 app = app_module.CubitApp()
 if os.environ.get("SHOT_DARK"):

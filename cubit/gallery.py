@@ -10,6 +10,7 @@ from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
 from .history import History, Step
 from .i18n import _
 from .widgets import load_texture, open_file, save_copy
+from .zoom import sp
 
 SOON, WHOLE = 1600, None  # pixels: shown first, and once there is a reason to look closer
 
@@ -187,7 +188,7 @@ class Canvas(Gtk.Widget):
         self._pinched = scale
 
 
-WIDE = 760  # pixels, a page with room for the names of the tools, and for what one offers in a line
+WIDE = 760  # pixels at the usual size of the text, a page with room for the names of the tools, and for what one offers in a line
 
 
 def mode(icon: str, label: str, tip: str) -> Gtk.ToggleButton:
@@ -356,7 +357,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
 
     def _fit(self) -> None:
         """The bar as wide as there is room for."""
-        wide = self.get_width() >= WIDE
+        wide = self.get_width() >= sp(WIDE)
         if self.tools and wide != self.wide:
             self.wide = wide
             for tool in self.tools:
@@ -392,7 +393,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
 
     def _thumbnail(self, index: int, path: Path) -> Gtk.Widget:
         picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-        frame = Gtk.Overlay(child=Gtk.Box(width_request=72, height_request=54))
+        frame = Gtk.Overlay(child=Gtk.Box(css_classes=["thumb-size"]))
         frame.add_overlay(picture)  # there it takes the size of the box, not of the photo
         button = Gtk.Button(child=frame, tooltip_text=path.name, css_classes=["flat", "thumb"], overflow=Gtk.Overflow.HIDDEN, focus_on_click=False)
         button.connect("clicked", lambda *_a: self.go(index))
@@ -401,7 +402,7 @@ class GalleryPage(Adw.NavigationPage, Hand):
             if texture:
                 picture.set_paintable(texture)
             else:
-                frame.add_overlay(Gtk.Image(icon_name="image-x-generic-symbolic", pixel_size=24))
+                frame.add_overlay(Gtk.Image(icon_name="image-x-generic-symbolic", css_classes=["icon-24"]))
         load_texture(path, 160, loaded)
         return button
 

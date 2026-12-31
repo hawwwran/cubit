@@ -14,8 +14,9 @@ from .i18n import _
 from .marks import COLOR, HALO, rgba
 from .projects import Pin
 from .widgets import Photo
+from .zoom import sp
 
-NEAR = 16  # pixels, to take hold of a pin
+NEAR = 16  # pixels at the usual size of the text, to take hold of a pin
 
 Frame = Tuple[float, float, float, float]  # where the whole photo lies in the widget
 
@@ -40,9 +41,10 @@ class Pins(Gtk.Widget):
         frame = self.frame()
         if not frame:
             return
+        around = sp(self.radius)  # the number in it grows with the text
         for number, px, py in self.pins:
             x, y = frame[0] + px * frame[2], frame[1] + py * frame[3]
-            for radius, color in ((self.radius + 2, HALO), (self.radius, COLOR)):
+            for radius, color in ((around + 2, HALO), (around, COLOR)):
                 path = Gsk.PathBuilder()
                 path.add_circle(Graphene.Point().init(x, y), radius)
                 snapshot.append_fill(path.to_path(), Gsk.FillRule.WINDING, rgba(color))
@@ -130,7 +132,7 @@ class PinTool(Tool):
         frame = self.page.canvas.frame()
         away = [(math.dist((x, y), (frame[0] + pin.x * frame[2], frame[1] + pin.y * frame[3])), i)
                 for i, pin in enumerate(self.pins) if frame and pin.photo == self._here]
-        return min(away)[1] if away and min(away)[0] <= NEAR else None
+        return min(away)[1] if away and min(away)[0] <= sp(NEAR) else None
 
     # --- the pointer
     def click(self, x: float, y: float) -> None:

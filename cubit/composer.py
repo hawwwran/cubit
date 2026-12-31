@@ -15,15 +15,16 @@ from .projects import Pin, Project, Size, photo_paths
 from .setnote import SetNote
 from .takenlist import line
 from .widgets import Photo, choose_photos, toast
+from .zoom import sp
 
 
 class _Sizes(Gtk.Overlay):
     """The measurements that go with the message."""
 
     def __init__(self, sizes: List[Size], on_remove):
-        super().__init__(css_classes=["photo"], width_request=112, height_request=76, tooltip_text="\n".join(map(line, sizes)))
+        super().__init__(css_classes=["photo", "sizes"], tooltip_text="\n".join(map(line, sizes)))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER, margin_start=8, margin_end=8)
-        box.append(Gtk.Image(icon_name="cubit-ruler-symbolic", pixel_size=20))
+        box.append(Gtk.Image(icon_name="cubit-ruler-symbolic", css_classes=["icon-20"]))
         box.append(Gtk.Label(label=_("Measurements: {count}").format(count=len(sizes)), css_classes=["caption"], ellipsize=3))
         self.set_child(box)
         button = Gtk.Button(icon_name="window-close-symbolic", css_classes=["photo-remove"], halign=Gtk.Align.END, valign=Gtk.Align.START, tooltip_text=_("Remove"))
@@ -67,7 +68,13 @@ class Composer(Gtk.Box):
         keys.connect("key-pressed", self._key)
         self.text.add_controller(keys)
         scroll = Gtk.ScrolledWindow(child=self.text, hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True,
-                                    max_content_height=180, valign=Gtk.Align.CENTER, hexpand=True)
+                                    valign=Gtk.Align.CENTER, hexpand=True)
+        text_size = scroll.get_settings()  # room for as many lines at any size of the text
+
+        def fit(*_args) -> None:
+            scroll.set_max_content_height(sp(180))
+        text_size.connect("notify::gtk-xft-dpi", fit)
+        fit()
         self.hint = Gtk.Label(label=_("What do you need? Drop photos here too."), xalign=0, valign=Gtk.Align.CENTER, margin_start=5,
                               css_classes=["hint"], can_target=False, ellipsize=3)
         overlay = Gtk.Overlay(child=scroll, valign=Gtk.Align.CENTER)

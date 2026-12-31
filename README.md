@@ -39,6 +39,9 @@ computer does the work, asks when something is unclear, and sends back pictures 
   is the bottom of the lowest cube, or of the one that is clicked; a grid shows that surface.
 - **Undo and redo** in the photos, Ctrl+Z and Ctrl+Shift+Z: for placing and looks of the models, the measurements
   and the marks.
+- **Four sizes of the interface:** 90, 100, 125 and 150 %. Ctrl with the mouse wheel or with + and − goes
+  through them, Ctrl+0 back to 100 %, and *Preferences* has a slider for it. In a larger size the side panels
+  fold away sooner, as they do in a narrower window.
 - **Your own models:** add a STEP, STL, 3MF or OBJ file with the + in the list, or drop it on the window. STL
   and OBJ do not say their unit; Cubit takes millimetres and shows the size.
 - **Pointing at things:** mark places in a photo and write about them by their numbers, for example what
@@ -144,6 +147,7 @@ someone who sets out to break it.
 | `history.py` | undo and redo for the tools over the photos |
 | `importing.py` | adding the user's own models, and making a 3MF of a model of another kind, to look at |
 | `zero.py` | the cube whose bottom is height 0 in a photo, and the grid on that surface |
+| `zoom.py`, `zoom.css` | the size of the whole interface: the text scale, the app's stylesheet with its lengths multiplied, the wheel and the keys; the toolkit's own controls at another size |
 | `onphoto.py`, `beside.py` | measuring on photos: the tool, the second photo beside |
 | `measuring.py`, `room.py` | what is being measured and what has been, and the script `scene.py` that knows where the photos were taken from |
 | `pins.py` | marking places in a photo for the agent |

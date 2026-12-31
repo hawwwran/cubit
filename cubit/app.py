@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import sys
-from pathlib import Path
 
 import gi
 
@@ -13,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import __version__  # noqa: E402
 from .i18n import _  # noqa: E402
 from .paths import APP_ID, shipped  # noqa: E402
+from .zoom import Zoom  # noqa: E402
 
 
 class CubitApp(Adw.Application):
@@ -27,9 +27,7 @@ class CubitApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         display = Gdk.Display.get_default()
-        provider = Gtk.CssProvider()
-        provider.load_from_path(str(Path(__file__).with_name("style.css")))
-        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.zoom = Zoom(display)  # it loads the stylesheet, at the size it holds
         # The accent as a text colour has to be light on dark; GTK 4 before 4.16 has no media queries.
         shade = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(display, shade, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)

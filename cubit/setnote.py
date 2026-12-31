@@ -18,7 +18,7 @@ _ICONS = {GOOD: "emblem-ok-symbolic", FAIR: "dialog-warning-symbolic", BAD: "dia
 class SetNote(Gtk.Box):
     def __init__(self, **more):
         super().__init__(spacing=10, css_classes=["set-note"], visible=False, **more)
-        self.icon = Gtk.Image(valign=Gtk.Align.START, pixel_size=16)
+        self.icon = Gtk.Image(valign=Gtk.Align.START)
         self.spinner = Gtk.Spinner(valign=Gtk.Align.START)
         self.title = Gtk.Label(xalign=0, wrap=True, css_classes=["heading"])
         self.tips = Gtk.Label(xalign=0, wrap=True, css_classes=["caption"])

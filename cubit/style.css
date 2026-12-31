@@ -67,6 +67,7 @@ menubutton.badge > button:hover, menubutton.badge > button:checked { background-
 .composer { border-radius: 20px; background-color: @card_bg_color; border: 1px solid alpha(currentColor, .13); box-shadow: 0 2px 10px alpha(black, .06); padding: 7px; }
 .composer:focus-within { border-color: alpha(@accent_bg_color, .65); }
 .composer textview, .composer textview text { background: none; }
+.composer textview, .composer .hint { font-size: 1.12em; }
 .composer .hint { opacity: .5; }
 .send { min-width: 36px; min-height: 36px; padding: 0; }
 

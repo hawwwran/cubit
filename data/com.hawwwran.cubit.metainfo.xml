@@ -85,6 +85,27 @@
   </screenshots>
 
   <releases>
+    <release version="1.1.0" date="2026-12-31T14:26:48Z">
+      <description>
+        <ul>
+          <li>Measure an area on photos: click its corners one after another and close it at the first one or with Enter. You get the area and the length around it.</li>
+          <li>Check whether something fits: a measurement can now end on a corner, edge or face of a model placed in the photo. When you move the model, the number changes with it.</li>
+          <li>The photos, models and measurements of a project are now in a list on the right that stays there beside the chat, the photos and the 3D view. Click an item to open it, or use its menu for everything else.</li>
+          <li>STEP, STL, OBJ, GLB and SolidCraft models in the list now open in the 3D view instead of another application, and models without a picture of their own get one.</li>
+          <li>Export a project as one zip file from its menu, and import it with *Import project* in the main menu or by dropping the file on the project list, also on another computer.</li>
+          <li>A note under the photos tells what they are good for together, which photos hold the result back, and whether one from another side would help.</li>
+          <li>Delete a photo from a project. What was measured in it is removed too, and the agent is told with your next message to leave it out.</li>
+          <li>Give measurements names in place of "Line 1"; the agent is told the names.</li>
+          <li>Show the whole interface at 90, 100, 125 or 150 %, with Ctrl and the mouse wheel, Ctrl with plus, minus and zero, or a slider in Preferences.</li>
+          <li>Project cards show how many photos, models and measurements each project has. The colour of the photo count tells how good the photos are together, and a project whose photos cannot be measured in is pink.</li>
+          <li>While the photos are open, a click on a model's row in the list chooses it and another click lets it go. The edges of the chosen model are lit in the photo.</li>
+          <li>Move, Rotate and Measure are grey when they have nothing to work with, and their tooltip says why.</li>
+          <li>The text in the message input is larger.</li>
+          <li>Where Cubit runs the agent's commands in its own sandbox, they no longer report "Broken pipe" when nothing went wrong.</li>
+          <li>The print file for testing the whole cube, <code>test-full-cube.3mf</code>, now has the cubes K1, K2 and K3 on one plate instead of only K1.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-30T21:37:45Z">
       <description>
         <ul>

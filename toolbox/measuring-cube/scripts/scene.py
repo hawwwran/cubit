@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Measures between places that the photos of a scene show.
   scene.py PHOTO... [--keep FILE]
-Works out where the photos were taken from (FILE keeps it for the next time) and prints lines {"step", "share": of the work
+Works out where the photos were taken from (FILE keeps it for the next time, for a few sets of photos) and prints lines {"step", "share": of the work
 that is done} meanwhile, then a line about the photos.
 Photos go by their order in the command, places by pixels after the EXIF rotation, sizes in mm and degrees:
-  {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cube stood elsewhere, "doubtful": see cube.py,
+  {"photos": the ones it can use, "sizes": theirs, "moved": the ones where the cubes stood elsewhere, which can be given to another run, "doubtful": see cube.py,
    "cubes": {photo: {cube: {"sides": {side: its corners}, "front": the sides seen}}, the nearest cube first}, "surface": [cube, side] that the lowest cube stands on,
    "cameras": {photo: see cube.py, with "middle": how far its axis is from the middle of the photo}, "stands": {cube: as cube.py camera says it},
    "together": groups of photos that share more than the cube; one of another place shares only that}
@@ -24,9 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np, cv2
 import cube as C
 
-VERSION = 3
+VERSION = 4
 SWAY = 40.              # pixels the middle of a photo moves about: the phone shifts its lens to steady the picture
 SPREAD = 1.5            # the cameras are off by more than their fit says: sizes known beforehand asked for this much
+READABLE = 12.          # px, the side of a pattern: below two for each of its squares anything can look like one
+CLEAR = 30.              # px, from here on a cube is easy to read
+SETS = 16               # of photos kept in one file, more than there are likely to be arrangements of the cubes: each of them takes one
 SAMPLES = 24            # sets of cameras that would fit the photos about as well
 NEAR, FAR = 150., 12000.  # mm from the camera, where a place is looked for
 skew = lambda v: np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0.]])
@@ -162,6 +165,7 @@ def adjust(cam, tr, seen, cubes, fsig, rounds=25):
         H = np.zeros((size, size)); b = np.zeros(size); cost = 0.; W = V = bp = None
         if len(tr):
             p, z = c.pixel(ci, X[pi]); e = np.nan_to_num(p-ob, nan=1e3); s = (e**2).sum(1)/2.25; w = 1/(1+s/4)/2.25; cost += 4*np.log1p(s/4).sum()   # Cauchy: what is far off hardly counts
+            lost = np.zeros(len(X), bool); lost[pi[~np.isfinite(p).all(1)]] = True; w[lost[pi]] = 0.       # a wrong match that went behind a camera: at depth 0 its derivatives have no limit
             Jc, Jl, Jp = camera_part(c, ci, X[pi]); lens = 8*n + 2*c.lens[ci]; idx = np.concatenate([8*ci[:, None]+np.arange(8), lens[:, None]+np.arange(2)], 1); J = np.concatenate([Jc, Jl], 2)
             JW = J*w[:, None, None]; h = np.einsum('nai,naj->nij', JW, J); np.add.at(H, (idx[:, :, None], idx[:, None, :]), h); np.add.at(b, idx, np.einsum('nai,na->ni', JW, e))
             V = np.zeros((len(X), 3, 3)); np.add.at(V, pi, np.einsum('nai,naj->nij', Jp*w[:, None, None], Jp)); bp = np.zeros((len(X), 3)); np.add.at(bp, pi, np.einsum('nai,na->ni', Jp*w[:, None, None], e)); W = (idx, np.einsum('nai,naj->nij', JW, Jp))
@@ -202,8 +206,79 @@ def adjust(cam, tr, seen, cubes, fsig, rounds=25):
 
 def examined(path):
     """a photo that cannot be opened is one without a cube; it must not end the work on the others"""
-    try: return C.analyse(path)
+    try: s = C.analyse(path)
     except (OSError, SystemExit) as e: print(f'{path}: {e}', file=sys.stderr); return dict(cubes={})
+    return dict(s, cubes={c: v for c, v in s['cubes'].items() if v['px'] >= READABLE})
+
+# --- photos between which the cubes were moved
+def stands_on(v):
+    """the side a cube stands on, or None where the photo looks down too steeply to tell"""
+    return v['down'] if (cv2.Rodrigues(v['r'])[0] @ C.FACES[v['down']][0])[1] > .7 else None
+
+def turned(s, o, c):
+    """whether a cube clearly stands on another side in the other photo, if both were taken with the phone upright"""
+    a, b = stands_on(s['cubes'][c]), stands_on(o['cubes'][c]); return bool(a and b and a != b)
+
+def shifted(s, o, a, b):
+    """whether two cubes are clearly nearer or further from each other in the other photo. That does not depend on how they are turned, which small cubes tell badly,
+    but it does on the focal length, so a guessed one proves nothing."""
+    if s['fsrc'] != 'EXIF' or o['fsrc'] != 'EXIF': return False
+    def apart(s): p, q = (np.ravel(s['cubes'][c]['t']) for c in (a, b)); return np.linalg.norm(p-q), 50 + .1*max(np.linalg.norm(p), np.linalg.norm(q))
+    (d, give), (e, more) = apart(s), apart(o); return abs(d-e) > give+more
+
+def rearranged(s, o):
+    """whether two cubes changed towards each other between the photos: unlike the side a cube stands on, that does not depend on how the phone was held"""
+    def between(s, a, b): R, Q = (cv2.Rodrigues(s['cubes'][c]['r'])[0] for c in (a, b)); return R.T @ Q
+    def angle(a, b): return np.degrees(np.arccos(np.clip((np.trace(between(s, a, b).T @ between(o, a, b))-1)/2, -1, 1)))
+    return any(shifted(s, o, a, b) or angle(a, b) > 60 for a, b in itertools.combinations(sorted(set(s['cubes']) & set(o['cubes'])), 2))
+
+def false_cubes(i, S):
+    """the cubes that all the other photos contradict, in a photo that two more of its cubes confirm. One at a time, the worst first: it contradicts the right ones too."""
+    s, out = S[i], []; others = [o for j, o in S.items() if j != i]
+    while True:
+        left, bad = [c for c in s['cubes'] if c not in out], []
+        for c in left:
+            rest = [a for a in left if a != c]; seen = [o for o in others if c in o['cubes']]
+            confirmed = any(a in o['cubes'] and b in o['cubes'] and not (turned(s, o, a) or turned(s, o, b) or shifted(s, o, a, b)) for a, b in itertools.combinations(rest, 2) for o in others)
+            against = [turned(s, o, c) + sum(a in o['cubes'] and shifted(s, o, a, c) for a in rest) for o in seen]
+            if confirmed and len(seen) > 1 and all(against): bad.append((sum(against), -s['cubes'][c]['px'], c))
+        if not bad: return out
+        out.append(max(bad)[2])
+
+def fitting(s, group):
+    """the cubes of a photo that stand as they do in a group of photos; none when it is of another arrangement.
+    A cube that contradicts is left out only when two others confirm the photo, or one that is much easier to read: it is a false one, or was moved alone."""
+    faint = lambda c: s['cubes'][c]['px'] < CLEAR
+    good = [c for c in s['cubes'] if not any(c in o['cubes'] and turned(s, o, c) for o in group)]
+    while True:
+        pairs = [(a, b, [shifted(s, o, a, b) for o in group if a in o['cubes'] and b in o['cubes']]) for a, b in itertools.combinations(good, 2)]
+        wrong = [(a, b) for a, b, found in pairs if any(found)]
+        if not wrong:
+            settled = all(faint(c) for c in s['cubes'] if c not in good) and any(not faint(c) and any(c in o['cubes'] for o in group) for c in good)
+            return good if len(good) == len(s['cubes']) or settled or any(found for _, _, found in pairs) else []
+        n = sorted(((sum(c in p for p in wrong), faint(c), c) for c in good), reverse=True)
+        if n[0][:2] == n[1][:2]: return []        # either of the two may have been moved
+        good.remove(n[0][2])
+
+def arrangements(S):
+    """photos in groups, in each of which the cubes stand the same: [{photo: what `examined` says, without cubes that do not fit}], the largest first"""
+    false = {i: false_cubes(i, S) for i in S}; S = {i: dict(s, cubes={c: v for c, v in s['cubes'].items() if c not in false[i]}) for i, s in S.items()}
+    left, out = dict(S), []; clear = lambda i: (sum(v['px'] >= CLEAR for v in S[i]['cubes'].values()), max(v['px'] for v in S[i]['cubes'].values()))
+    while left:
+        first = max(left, key=clear); group = {first: left.pop(first)}; grew = True
+        while grew:
+            grew = False; known = {c for s in group.values() for c in s['cubes']}
+            for i in sorted(left, key=lambda i: (len(known & set(left[i]['cubes'])), clear(i)), reverse=True):
+                good = fitting(left[i], group.values()) if known & set(left[i]['cubes']) else []
+                if known & set(good): s = left.pop(i); group[i] = dict(s, cubes={c: s['cubes'][c] for c in good}); grew = True; break
+        out.append(group)
+    apart = []
+    for group in sorted(out, key=len, reverse=True):        # a cube that only looks turned may have been photographed with the phone aside
+        cubes = {c for s in group.values() for c in s['cubes']}
+        same = next((g for g in apart if cubes & {c for s in g.values() for c in s['cubes']} and not any(rearranged(s, o) for s in group.values() for o in g.values())), None)
+        if same is None: apart.append(group)
+        else: same.update(group)
+    return sorted((dict(sorted(g.items())) for g in apart), key=len, reverse=True)
 
 def solve(paths, say=lambda *_a: None):
     """-> what Scene is made of, or None"""
@@ -211,6 +286,8 @@ def solve(paths, say=lambda *_a: None):
     with ThreadPoolExecutor(4) as ex: S = dict(enumerate(ex.map(examined, paths)))
     S = {i: s for i, s in S.items() if s['cubes']}
     if not S: return None
+    S, *rest = arrangements(S); there = {c for s in S.values() for c in s['cubes']}
+    elsewhere = {i for group in rest if there & {c for s in group.values() for c in s['cubes']} for i in group}     # the others just share no cube with these
     downs = {}
     for s in S.values():
         for c, v in s['cubes'].items(): downs.setdefault(c, []).append(v['down'])
@@ -227,7 +304,7 @@ def solve(paths, say=lambda *_a: None):
     if out:
         F = [f for n, f in enumerate(F) if n not in out]; out = {at[n] for n in out}; S = {i: s for i, s in S.items() if i not in out}; W, Cm = C.chain(S, ref, down); again = sorted(Cm); F = [f for i, f in zip([i for i in at if i not in out], F) if i in Cm]; at = again; cam, fsig = first_cameras(S, Cm, at)
     cubes = {c: (A[:3, :3], A[:3, 3]) for c, A in W.items()}; seen = [(n, c, np.concatenate([m['obj'] for m in v['ms']]), np.concatenate([m['img'] for m in v['ms']]), 1.) for n, i in enumerate(at) for c, v in S[i]['cubes'].items() if c in W]
-    about = dict(at=at, moved=sorted(out), down={c: next(v['down'] for s in S.values() for q, v in s['cubes'].items() if q == c) if c != ref else down for c in cubes},
+    about = dict(at=at, moved=sorted(out | elsewhere), down={c: next(v['down'] for s in S.values() for q, v in s['cubes'].items() if q == c) if c != ref else down for c in cubes},
                  shown={i: [c for c in S[i]['cubes'] if c in cubes] for i in at}, doubtful=at if len(at) < 2 and all(C.doubtful(v) for v in S[at[0]]['cubes'].values()) else [])
     if len(at) < 2: cam, X, cubes, others = adjust(cam, [], seen, cubes, fsig); return dict(about, together=[at], cam=cam, cubes=cubes, others=others, X=X)
     pairs = neighbours(cam, np.mean([t for _, t in cubes.values()], axis=0)); near = {}
@@ -498,16 +575,18 @@ def packed(cam, cubes): return dict({k: getattr(cam, k).tolist() for k in ('R', 
 def unpacked(d): return Cameras(**{k: v for k, v in d.items() if k != 'cubes'}), {c: (np.array(R), np.array(t)) for c, (R, t) in d['cubes'].items()}
 
 def opened(paths, keep, say=lambda *_a: None):
-    key = digest(paths)
+    key = digest(paths); kept = []
     try:
-        with open(keep) as f: d = json.load(f)
-        if d.pop('key') == key:
-            cam, cubes = unpacked(d.pop('first')); return dict(d, cam=cam, cubes=cubes, others=[unpacked(o) for o in d['others']], X=np.array(d['X']).reshape(-1, 3), shown={int(i): c for i, c in d['shown'].items()})
+        with open(keep) as f: kept = list(json.load(f)['sets'])
+        d = next((dict(one) for one in kept if one['key'] == key), None)
+        if d:
+            del d['key']; cam, cubes = unpacked(d.pop('first')); return dict(d, cam=cam, cubes=cubes, others=[unpacked(o) for o in d['others']], X=np.array(d['X']).reshape(-1, 3), shown={int(i): c for i, c in d['shown'].items()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
     s = solve(paths, say)
     if s and keep:
         os.makedirs(os.path.dirname(os.path.abspath(keep)), exist_ok=True); part = f'{keep}.{os.getpid()}'
-        with open(part, 'w') as f: json.dump(dict({k: s[k] for k in ('at', 'moved', 'down', 'shown', 'doubtful', 'together')}, key=key, first=packed(s['cam'], s['cubes']), others=[packed(*o) for o in s['others']], X=s['X'].round(1).tolist()), f)
+        new = dict({k: s[k] for k in ('at', 'moved', 'down', 'shown', 'doubtful', 'together')}, key=key, first=packed(s['cam'], s['cubes']), others=[packed(*o) for o in s['others']], X=s['X'].round(1).tolist())
+        with open(part, 'w') as f: json.dump(dict(sets=[new, *(one for one in kept if isinstance(one, dict) and one.get('key') != key)][:SETS]), f)
         os.replace(part, keep)
     return s
 

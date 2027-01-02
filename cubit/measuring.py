@@ -167,7 +167,7 @@ class Measuring:
     def __init__(self, rooms: Rooms, on_change: Callable[[], None]):
         self._rooms, self.on_change = rooms, on_change
         self.room: Optional[Room] = None  # of all the photos
-        self._alone: Dict[Path, Room] = {}  # of those that do not go together with the rest
+        self._apart: Dict[Tuple[Path, ...], Room] = {}  # of those that do not go together with the rest
         self.kind, self.on_surface = "distance", False
         self.done: List[Taken] = []
         self.ends: List[End] = []  # of the next one
@@ -197,6 +197,11 @@ class Measuring:
         self._fit(self.done)
         self.on_change()
 
+    def _again_apart(self) -> None:
+        """A room that turns out not to have a photo leaves what was measured in it to another one."""
+        self._fit([taken for taken in self.done if taken.room is not self.of(taken.ends[0].first)])
+        self.on_change()
+
     def _fit(self, measured: List[Taken]) -> None:
         for taken in measured if self.room and self.room.known else ():
             taken.room = self.of(taken.ends[0].first)
@@ -208,17 +213,20 @@ class Measuring:
     def close(self) -> None:
         if self.room:
             self.room.close(self._again)
-        for room in self._alone.values():
+        for room in self._apart.values():
             room.close()
-        self.room, self._alone, self._working = None, {}, {}
+        self.room, self._apart, self._working = None, {}, {}
 
     def of(self, photo: Path) -> Optional[Room]:
-        """The room this photo is measured in."""
-        if not self.room or self.room.known is None or photo in self.room.sizes or len(self.room.photos) < 2:
-            return self.room
-        if photo not in self._alone:
-            self._alone[photo] = Room([photo], None, self.on_change)
-        return self._alone[photo]
+        """The room this photo is measured in. Those where the cubes stood elsewhere have one together, and
+        so on with what does not go together there."""
+        room = self.room
+        while room and room.known is not None and photo not in room.sizes and len(room.photos) > 1:
+            photos = tuple(room.moved) if photo in room.moved else (photo,)
+            if photos not in self._apart:
+                self._apart[photos] = self._rooms.apart(list(photos), self._again_apart)
+            room = self._apart[photos]
+        return room
 
     def ready(self, photo: Path) -> bool:
         room = self.of(photo)

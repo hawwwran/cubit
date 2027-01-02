@@ -4,6 +4,7 @@ them. It runs as long as someone measures; what it worked out is kept with the p
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
@@ -13,6 +14,8 @@ from .host import host_cmd
 from .paths import toolbox_dir, venv_python
 from .placing import Shot, Spot, shots_of
 from .session import run_lines
+
+log = logging.getLogger("cubit")
 
 Side = Tuple[str, str]  # a cube and the name of one of its sides
 Seen = Tuple[float, float, float]  # a place in a photo, and how exactly it is known (pixels)
@@ -30,7 +33,7 @@ class Room:
         self.known: Optional[bool] = None  # None while it is being worked out, False when that failed
         self.step: Tuple[str, float] = ("", 0.)  # what it does before that, and what part of the work is done
         self.sizes: Dict[Path, Tuple[float, float]] = {}  # of the photos that can be used
-        self.moved: List[Path] = []  # those where the cube stood elsewhere
+        self.moved: List[Path] = []  # those where the cubes stood elsewhere; they may go together in a room of their own
         self.doubtful: List[Path] = []  # those where the cube is hard to read, with no other photo to help
         self.cubes: Dict[Path, Dict[str, Sides]] = {}
         self.surface: Optional[Side] = None  # what is measured on; at first what the lowest cube stands on
@@ -74,7 +77,9 @@ class Room:
         elif self._waiting:
             self._waiting.pop(0)(None if "error" in answer else answer)
 
-    def _ended(self, _ok: bool, _errors: str) -> None:
+    def _ended(self, _ok: bool, errors: str) -> None:
+        if self.known is None and self._told:
+            log.warning("the photos could not be compared: %s", errors)
         self._process = None
         if self.known is None or self.sizes:
             self.known = False
@@ -151,3 +156,7 @@ class Rooms:
         else:
             self._room = Room(photos, self._keep, on_known)
         return self._room
+
+    def apart(self, photos: List[Path], on_known: Callable[[], None]) -> Room:
+        """Of some that do not go together with the rest; for the caller alone."""
+        return Room(photos, self._keep if len(photos) > 1 else None, on_known)

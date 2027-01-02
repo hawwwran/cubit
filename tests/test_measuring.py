@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -25,9 +26,9 @@ class FakeRoom:
     """Answers when told to, as the script does: later."""
     known, surface = True, ("K1", "+Z")
 
-    def __init__(self):
-        self.photos, self.asked = [A, B, C], []
-        self.sizes = {photo: (1000., 800.) for photo in self.photos}
+    def __init__(self, photos=(A, B, C), moved=()):
+        self.photos, self.moved, self.asked = [*photos, *moved], list(moved), []
+        self.sizes = {photo: (1000., 800.) for photo in photos}
 
     def find(self, photo, spot, on, done):
         self.asked.append(("find", on, done))
@@ -252,10 +253,38 @@ class Clicks(unittest.TestCase):
     def test_photos_that_no_longer_go_together(self):
         self.distance()
         self.room.sizes.pop(A)
-        self.it._alone[A] = alone = FakeRoom()
-        alone.photos = [A]
+        self.it._apart[A,] = alone = FakeRoom([A])
         self.it._again()
         self.assertEqual((self.texts(), alone.asked), (["?"], []))
+
+    def test_photos_between_which_the_cubes_were_moved_have_rooms_of_their_own(self):
+        D, E = Path("d.jpg"), Path("e.jpg")
+        self.room = self.it.room = FakeRoom([A], [B, C, D, E])
+        second, third = FakeRoom([B, C], [D]), FakeRoom([D])
+        second.photos.append(E)  # there is no cube in it
+        with mock.patch.object(self.it._rooms, "apart", side_effect=[second, third, FakeRoom([E])]) as apart:
+            self.assertEqual([self.it.of(photo) for photo in (A, B, C, D)], [self.room, second, second, third])
+            self.it.of(E)
+        self.assertEqual([call.args[0] for call in apart.call_args_list], [[B, C, D, E], [D], [E]])
+        self.assertEqual((self.it.pairs(B), self.it.pairs(A), self.it.others(B)), (True, False, [C]))
+
+    def test_a_measurement_follows_its_photo_to_the_room_it_belongs_to(self):
+        self.distance()
+        self.room = self.it.room = FakeRoom([C], [A, B])
+        second, third = FakeRoom([B], [A]), FakeRoom([A, B])
+        second.known = None  # it is being worked out
+        with mock.patch.object(self.it._rooms, "apart", side_effect=[second, third]) as apart:
+            self.it._again()
+            self.assertEqual((len(second.asked), len(third.asked)), (1, 0))
+            told = apart.call_args.args[1]
+            told()  # a step of the work: nothing is asked again
+            self.assertEqual(len(second.asked), 1)
+            second.known = True
+            told()
+            second.answer(None)
+        self.assertEqual((len(second.asked), len(third.asked)), (0, 1))
+        third.answer(places(2, value=267.2, give=1.9))
+        self.assertEqual(self.texts(), ["267 ± 2 mm"])
 
     def test_what_is_not_on_the_surface_at_all(self):
         self.it.where(True)

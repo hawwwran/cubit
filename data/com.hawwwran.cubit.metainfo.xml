@@ -85,6 +85,17 @@
   </screenshots>
 
   <releases>
+    <release version="1.1.1" date="2027-01-02T17:32:05Z">
+      <description>
+        <ul>
+          <li>Projects whose photos show the cubes in two or more different arrangements can now be measured in. Cubit sorts the photos by arrangement and measures each one separately. Before, such a project could not be measured in at all.</li>
+          <li>Those projects no longer compare their photos again every time you open them.</li>
+          <li>Cube patterns too small to read, and cubes that the other photos contradict, are now left out when photos are compared, so they no longer spoil the result.</li>
+          <li>When photos cannot be compared, the log now says why.</li>
+          <li>Each project compares its photos once more after this update.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-31T14:26:48Z">
       <description>
         <ul>
